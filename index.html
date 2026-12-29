@@ -93,7 +93,7 @@ const MAT={drywall:{n:"Drywall",c:"#b9b3a6",w:8,l2:3,l5:4,r:.15},madeira:{n:"Mad
 const center=d=>[d.x+65,d.y+40];
 function cross(a,b,w){const rx=b[0]-a[0],ry=b[1]-a[1],sx=w.x2-w.x1,sy=w.y2-w.y1,den=rx*sy-ry*sx;if(!den)return null;const t=((w.x1-a[0])*sy-(w.y1-a[1])*sx)/den,u=((w.x1-a[0])*ry-(w.y1-a[1])*rx)/den;return t>0&&t<1&&u>=0&&u<=1?t:null}
 const free=(px,band)=>20-(band==="5"?46:40)-27*Math.log10(Math.max(1,px/PXM));
-function rssi(r,c,band){const a=center(r),b=center(c);return Math.round(P.walls.reduce((v,w)=>cross(a,b,w)!==null?v-MAT[w.m]["l"+band]:v,free(Math.hypot(b[0]-a[0],b[1]-a[1]),band))-(r.s&&r.s.tx==="Baixa"?10:r.s&&r.s.tx==="Média"?5:0))}
+function rssi(r,c,band){const a=center(r),b=center(c);const hit=new Map();for(const w of P.walls){const t=cross(a,b,w);if(t===null)continue;const k=Math.round(t*200),l=MAT[w.m]["l"+band];hit.set(k,Math.max(l,hit.get(k)||0))}return Math.round([...hit.values()].reduce((v,l)=>v-l,free(Math.hypot(b[0]-a[0],b[1]-a[1]),band))-(r.s&&r.s.tx==="Baixa"?10:r.s&&r.s.tx==="Média"?5:0))}
 const quality=v=>v>-55?"Excelente":v>-67?"Bom":v>-75?"Fraco":v>-82?"Muito fraco":"Sem sinal";
 function networks(c){const out=[];for(const r of P.devs){if(r.type!=="c6"||!r.s.power||night(r.s))continue;for(const b of["2","5"]){const s=r.s;if(!s["on"+b]||(b==="5"&&T(r).g24))continue;const v=rssi(r,c,b);if(v>-82)out.push({r,b,ssid:s["s"+b],open:s["sec"+b]==="Sem segurança",key:s["k"+b],hidden:s["h"+b],v})}}for(const r of P.devs){if(r.type!=="c6"||!r.s.power||!r.s.g||!r.s.gs||r.s.mode!=="router"||night(r.s))continue;for(const b of["2","5"]){if(!r.s["on"+b]||(b==="5"&&T(r).g24))continue;const v=rssi(r,c,b);if(v>-82)out.push({r,b,ssid:r.s.gs,open:!r.s.gk,key:r.s.gk,v,guest:true})}}return out.concat(apRadios(c)).sort((a,b)=>b.v-a.v)}
 const assoc=c=>c.wifi?networks(c).find(n=>n.ssid===c.wifi.ssid&&(n.open||n.key===c.wifi.key))||null:null;
@@ -149,7 +149,7 @@ const newAp=m=>({ssid:m.unifi?"":m.brand.split(" ")[0]+"_AP",key:"",ip:"",pwd:"a
 const DUMB=["hub","sf","sw","sw8"];
 const newRos=()=>({addr:[],vlans:[],bridges:[],bports:[],pools:[],dhcpd:[],nets:[],dhcpc:[],pppoe:[],routes:[],filter:[],nat:[],pass:"",www:true});
 const newSg=(m=TYPES.sg)=>({ip:"",pwd:"admin",q:!!m.cli,vlans:{1:Object.fromEntries(m.ports.map(p=>[p,"U"]))},pvid:{},spd:{},trunk:{},names:{}});
-const portSpeed=(d,p)=>d.type==="sg"?+d.sg.spd[p]||(p.startsWith("Gi")?1000:T(d).spd):isClient(d)?+d.spd||T(d).spd:T(d).spd;
+const portSpeed=(d,p)=>d.type==="sg"?+d.sg.spd[p]||(p.startsWith("Te")?10000:p.startsWith("Gi")?1000:T(d).spd):isClient(d)?+d.spd||T(d).spd:T(d).spd;
 const linkSpeed=l=>Math.min(portSpeed(dev(l.a[0]),l.a[1]),portSpeed(dev(l.b[0]),l.b[1]));
 
 /* interfaces de um MikroTik */
@@ -247,7 +247,7 @@ function mkWan(r,depth=0){
 }
 /* endereços de um aparelho por interface */
 function ifaces(d){
- if(d.type==="c6")return[{ifc:"lan",ip:(d.s.mode==="ap"&&dhcpAddr(d,"lan",10))||d.s.lan,mask:d.s.mask}];
+ if(d.type==="c6")return[{ifc:"lan",ip:(d.s.mode==="ap"&&!d.s.apStatic&&dhcpAddr(d,"lan",10))||d.s.lan,mask:d.s.mask}];
  if(d.type==="mk"){const l=d.ros.addr.filter(a=>!(d.ros.down||[]).includes(a.iface)).map(a=>({ifc:a.iface,ip:a.address.split("/")[0],mask:maskOf(+a.address.split("/")[1])}));const w=mkWan(d);if(w&&!l.some(x=>x.ifc===w.iface))l.push({ifc:w.iface,ip:w.ip.split("/")[0],mask:maskOf(+w.ip.split("/")[1])});return l}
  if(d.type==="sg"){const ip=sgIp(d);return ip?[{ifc:"mgmt",ip,mask:"255.255.255.0"}]:[]}
  if(d.type==="ap")return[{ifc:"mgmt",ip:apIp(d),mask:"255.255.255.0"}];
@@ -357,14 +357,15 @@ function toast(msg){document.querySelectorAll(".toast").forEach(e=>e.remove());c
 const dur=s=>s<1?"menos de 1 s":s<90?Math.round(s)+" s":(s/60).toFixed(1).replace(".",",")+" min";
 function sendPing(pc,ip){closeModal();const r=send(pc,ip,"ping");toast(`Enviando ping de ${pc.name} para ${ip}…`);after=()=>toast(r.ok?`Ping de ${pc.name} para ${ip}: respondeu.`:`Ping falhou: ${r.why}`)}
 function sendFile(from,to,file,mb){
- closeModal();const ip=(ifaces(to)[0]||{}).ip;if(!ip)return toast(to.name+" está sem rede.");
+ closeModal();if(!connected(from))return toast(from.name+" está sem rede: ligue o cabo ou conecte o Wi-Fi antes de enviar.");const ip=(ifaces(to)[0]||{}).ip;if(!ip)return toast(to.name+" está sem rede.");
  const r=send(from,ip,file,4);
  const speeds=[];for(const s of r.segs)if(s.end){const{edges}=reach(s.from,s.ifc),p=s.end.path;for(let i=1;i<p.length;i++){const e=edges.find(e=>e.a===p[i-1]&&e.b===p[i]);if(e)speeds.push(e.wifi?150:e.spd)}}
  const v=speeds.length?Math.min(...speeds):0;toast(`Enviando ${file} para ${to.name}…`);
- after=()=>{if(!r.ok)return toast(`Não foi possível acessar \\\\${ip}: ${r.why}`);(to.files=to.files||[]).push(file+" (de "+from.name+")");save();toast(`${file} (${mb} MB) chegou em ${to.name}. Gargalo do caminho: ${v} Mbps. Na vida real levaria cerca de ${dur(mb*8/(v*.94))}.`)};
+ after=()=>{if(!r.ok)return toast(`Não foi possível acessar \\\\${ip}: ${r.why}`);to.files=to.files||[];const got=file+" (de "+from.name+")";if(!to.files.includes(got))to.files.push(got);save();toast(`${file} (${mb} MB) chegou em ${to.name}. Gargalo do caminho: ${v} Mbps. Na vida real levaria ${mb*8/(v*.94)<1?"menos de 1 s":"cerca de "+dur(mb*8/(v*.94))}.`)};
 }
 /* ---------- desenhos (originais) ---------- */
 function art(d,big){
+ if(d.type==="re"){const n=d.m?4:2;return `<svg viewBox="0 0 160 150">${[[30,0],[130,0],[52,0],[108,0]].slice(0,n).map(([x],i)=>`<rect x="${x-4}" y="${i<2?22:6}" width="8" height="${i<2?70:42}" rx="4" fill="#23262a"/>`).join("")}<rect x="42" y="42" width="76" height="96" rx="14" fill="#f5f6f7" stroke="#8a949c" stroke-width="2"/><circle cx="80" cy="72" r="6" fill="${d.re&&d.re.parent?"#2f8fe0":"#c5ccd2"}"/><text x="80" y="112" font-size="14" text-anchor="middle" fill="#333">${T(d).name.replace("Extensor ","")}</text></svg>`}
  if(d.type==="cloud")return `<svg viewBox="0 0 240 140"><path d="M55 110 C15 110 10 62 52 60 C48 20 108 5 128 40 C155 15 200 35 188 66 C232 66 232 110 190 110 Z" fill="#cfe8fb" stroke="#2471c8" stroke-width="4"/><text x="120" y="88" font-size="24" text-anchor="middle" fill="#0b4f9c">Internet</text></svg>`;
  if(d.type==="phone")return `<svg viewBox="0 0 160 160"><polygon points="50,10 110,4 118,10 118,145 58,151 50,145" fill="#15171a"/><rect x="54" y="18" width="56" height="120" fill="#1d8fd6" transform="skewY(-5)" transform-origin="54 18"/></svg>`;
  const isp=d.type==="isp",on=powered(d);
@@ -384,6 +385,7 @@ function art(d,big){
  if(d.type==="srv")return `<svg viewBox="0 0 240 170"><polygon points="50,25 130,10 170,25 90,42" fill="#555c65"/><polygon points="90,42 170,25 170,145 90,165" fill="#22262b"/><rect x="50" y="25" width="40" height="140" fill="#3b4148"/>${[0,1,2,3].map(i=>`<rect x="55" y="${45+i*24}" width="30" height="12" fill="#1d1f22"/><circle cx="80" cy="${51+i*24}" r="2.5" fill="#3ddc6d"/>`).join("")}${big?port(186,90,"Ethernet","#8a939c"):""}</svg>`;
  if(d.type==="prn")return `<svg viewBox="0 0 250 150"><rect x="55" y="5" width="90" height="40" fill="#fff" stroke="#aaa"/><polygon points="30,45 170,45 190,70 10,70" fill="#c9ced4"/><rect x="10" y="70" width="180" height="55" rx="6" fill="#8b929a"/><rect x="45" y="105" width="110" height="28" fill="#fff" stroke="#aaa"/><circle cx="170" cy="85" r="4" fill="#3ddc6d"/>${big?port(205,80,"Ethernet","#8a939c"):""}</svg>`;
  if(d.type==="cam")return `<svg viewBox="0 0 250 140"><ellipse cx="90" cy="30" rx="70" ry="14" fill="#cfd3d8"/><path d="M25 32 Q28 120 90 120 Q152 120 155 32 Z" fill="#eef0f2" stroke="#999"/><circle cx="90" cy="75" r="30" fill="#22262b"/><circle cx="90" cy="75" r="13" fill="#1d5f8f"/><circle cx="96" cy="68" r="4" fill="#fff"/>${big?port(190,60,"Ethernet","#8a939c"):""}</svg>`;
+ if(T(d).ports.length>16){const n=T(d).ports.length,cols=Math.ceil(n/2),W=cols*40+30,sg=d.type==="sg";return `<svg viewBox="0 0 ${W+20} 160"><polygon points="40,10 ${W-20},10 ${W+10},45 10,45" fill="${sg?"#2f3640":"#c3c8ce"}" stroke="#777"/><rect x="10" y="45" width="${W}" height="100" rx="3" fill="#b9bfc6"/><text x="${W/2+10}" y="33" font-size="18" text-anchor="middle" fill="${sg?"#fff":"#222"}">${T(d).brand} · ${n} portas</text>${T(d).ports.map((p,i)=>port(20+Math.floor(i/2)*40,i%2?108:66,p,p.startsWith("Te")?"#2471c8":"#2b2f34")).join("").replace(/>(Gi1\/0\/|Te1\/0\/|Fa0\/)/g,">")}</svg>`}
  if(T(d).ports.length>2){const n=T(d).ports.length,W=n*48+40,col=d.type==="hub"?"#d8cfb4":d.type==="sg"?"#2f3640":"#c3c8ce";return `<svg viewBox="0 0 ${W+20} 130"><polygon points="40,15 ${W-20},15 ${W+10},55 10,55" fill="${col}" stroke="#777"/><rect x="10" y="55" width="${W}" height="55" rx="3" fill="#b9bfc6"/><text x="${W/2+10}" y="40" font-size="15" text-anchor="middle" fill="${d.type==="sg"?"#fff":"#222"}">${d.type==="hub"?"HUB 10 Mbps":d.type==="sg"?"Gerenciável · VLAN":n+" portas · "+(T(d).spd===100?"100 Mbps":"Gigabit")}</text>${T(d).ports.map((p,i)=>port(28+i*48,64,p,"#2b2f34")).join("")}</svg>`}
  const w=isp?220:300;
  return `<svg viewBox="0 0 ${w+40} 130"><polygon points="40,15 ${w},15 ${w+30},55 10,55" fill="${isp?"#e8eaed":"#3b4148"}" stroke="#9aa2aa"/><rect x="10" y="55" width="${w+20}" height="55" rx="3" fill="${isp?"#cfd3d8":"#c3c8ce"}"/><text x="${w/2+20}" y="40" font-size="14" text-anchor="middle" fill="${isp?"#333":"#fff"}">${isp?"ONT do provedor":"5 portas Gigabit"}</text>${T(d).ports.map((n,i)=>port(isp?50+i*110:30+i*56,64,n,isp?(i?"#d9a400":"#1e9e5a"):"#2b2f34")).join("")}</svg>`;
@@ -399,7 +401,7 @@ function wires(){
   const t=(f,n)=>`<text x="${ax+(bx-ax)*f}" y="${ay+(by-ay)*f}" font-size="11" text-anchor="middle" fill="#0b4f9c" stroke="#fff" stroke-width="3" paint-order="stroke">${n}</text>`;
   return `<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="${l.a[1]==="WAN"||l.b[1]==="WAN"?"#2471c8":l.a[1]==="Fibra"||l.b[1]==="Fibra"?"#1e9e5a":"#b58900"}" stroke-width="3"/>${t(.32,l.a[1])}${t(.68,l.b[1])}`}).join("");
  svg.querySelectorAll("[data-w]").forEach(el=>el.onpointerdown=e=>{e.stopPropagation();const i=+el.dataset.w,w=P.walls[i],o={...w},x=e.clientX,y=e.clientY;let moved=false;
-  const mv=m=>{const dx=(m.clientX-x)/Z,dy=(m.clientY-y)/Z;if(Math.abs(dx)+Math.abs(dy)>5)moved=true;if(!moved)return;w.x1=o.x1+dx;w.x2=o.x2+dx;w.y1=o.y1+dy;w.y2=o.y2+dy;wires();decorate();labels()};
+  const mv=m=>{const dx=(m.clientX-x)/Z,dy=(m.clientY-y)/Z;if(Math.abs(dx)+Math.abs(dy)>5)moved=true;if(!moved)return;delete w.rid;w.x1=o.x1+dx;w.x2=o.x2+dx;w.y1=o.y1+dy;w.y2=o.y2+dy;wires();decorate();labels()};
   const up=()=>{removeEventListener("pointermove",mv);removeEventListener("pointerup",up);save();board();if(!moved)ask(`Apagar esta parede de ${MAT[w.m].n}?`,()=>{P.walls.splice(P.walls.indexOf(w),1);save();board()})};
   addEventListener("pointermove",mv);addEventListener("pointerup",up)});
 }
@@ -455,13 +457,14 @@ const MENU=[["Configuração rápida"],["Modo de Operação"],["Rede",["Status",
 const AP_HIDE=["Encaminhamento de NAT","Segurança","QoS","Controle dos Pais","IPv6","Internet","IPTV/VLAN","Roteamento","DNS Dinâmico"];
 const status=()=>[h("h2",{},"Status"),field("Internet",h("b",{class:online()?"ok":"err"},online()?"Conectado":wanConflict(cur)?"Conflito de IP: o roteador de cima usa a mesma faixa. Troque o IP da LAN (ex.: 192.168.10.1)":!linkAt(cur.id,"WAN")?"Cabo WAN desconectado":"Sem conexão: confira o tipo de conexão e os dados")),
  field("Modo",h("span",{},S.mode==="router"?"Roteador":"Ponto de Acesso")),field("IP da Internet",h("span",{},online()&&S.mode==="router"?({dhcp:"100.64.12.34",pppoe:"177.55.10.8",static:S.sip})[S.type]||"0.0.0.0":"0.0.0.0")),
- field("IP da LAN",h("span",{},S.lan)),field("Wi-Fi 2,4 GHz",h("span",{},S.on2?S.s2:"Desativado")),field("Wi-Fi 5 GHz",h("span",{},S.on5?S.s5:"Desativado")),field("Clientes",h("span",{},clients().join(", ")||"Nenhum"))];
+ field("IP da LAN",h("span",{},ifaces(cur)[0].ip)),field("Wi-Fi 2,4 GHz",h("span",{},S.on2?S.s2:"Desativado")),field("Wi-Fi 5 GHz",h("span",{},S.on5?S.s5:"Desativado")),field("Clientes",h("span",{},clients().join(", ")||"Nenhum"))];
 function diag(){const d={t:""},out=h("pre");return [h("h2",{},"Diagnóstico"),field("Endereço IP / domínio (ping)",inp(d,"t")),h("button",{class:"p",onclick:()=>{const t=d.t.trim(),ok=t&&(t===S.lan||domain(cur.id,"lan").some(x=>isClient(x)&&ipcfg(x).ip===t)||(online()&&!same(t,S.lan)));out.textContent=t?Array.from({length:4},()=>ok?`Resposta de ${t}: bytes=64 tempo=${t===S.lan?1:14}ms TTL=57`:"Esgotado o tempo limite do pedido.").join("\n"):"Informe um destino."}},"Iniciar"),out]}
 const PAGES={
 "Status":status,
-"Modo de Operação":()=>form("Modo de Operação",d=>[...[["router","Roteador"],["ap","Ponto de Acesso"]].map(([v,l])=>h("p",{},h("label",{},h("input",{type:"radio",name:"m",checked:d.mode===v,onchange:()=>d.mode=v})," "+l)))],null,()=>reboot("Reiniciando no novo modo…")),
+"Modo de Operação":()=>form("Modo de Operação",d=>[...[["router","Roteador"],["ap","Ponto de Acesso"]].map(([v,l])=>h("p",{},h("label",{},h("input",{type:"radio",name:"m",checked:d.mode===v,onchange:()=>d.mode=v})," "+l)))],d=>{if(d.mode==="ap"&&S.mode!=="ap")d.apStatic=false},()=>reboot("Reiniciando no novo modo…")),
 "Internet":()=>form("Internet",netFields,netCheck),
-"LAN":()=>form("LAN",d=>[field("Endereço IP",inp(d,"lan")),field("Máscara de sub-rede",sel(d,"mask",["255.255.255.0","255.255.0.0"]))],d=>{const n=ipn(d.lan);if(n===null||n%256===0||n%256===255||!/^(192\.168|10|172\.(1[6-9]|2\d|3[01]))\./.test(d.lan))return "Endereço IP inválido.";const p=d.lan.split(".").slice(0,3).join(".");if(d.lan!==S.lan){d.d1=p+".100";d.d2=p+".199"}},()=>{auth=false;reboot(`Reiniciando. Acesse o novo endereço: ${S.lan}`,()=>{$("url").value="";shown=false;panel0()})}),
+"LAN":()=>form("LAN",(d,p)=>{const ap=d.mode==="ap",smart=ap&&!d.apStatic;return [ap&&field("Tipo de IP",h("select",{id:"iptype",value:d.apStatic?"s":"d",onchange:e=>{d.apStatic=e.target.value==="s";p()}},h("option",{value:"d"},"Smart IP (DHCP)"),h("option",{value:"s"},"IP estático"))),
+ smart?field("Endereço IP",h("span",{},ifaces(cur)[0].ip+" (entregue pelo roteador principal)")):field("Endereço IP",inp(d,"lan")),!smart&&field("Máscara de sub-rede",sel(d,"mask",["255.255.255.0","255.255.0.0"]))]},d=>{if(d.mode==="ap"&&!d.apStatic)return;const n=ipn(d.lan);if(n===null||n%256===0||n%256===255||!/^(192\.168|10|172\.(1[6-9]|2\d|3[01]))\./.test(d.lan))return "Endereço IP inválido.";const p=d.lan.split(".").slice(0,3).join(".");if(d.lan!==S.lan){d.d1=p+".100";d.d2=p+".199"}},()=>{auth=false;const ip=ifaces(cur)[0].ip;reboot(`Reiniciando. Acesse o novo endereço: ${ip}`,()=>{$("url").value="";shown=false;panel0()})}),
 "IPTV/VLAN":()=>form("IPTV/VLAN",(d,p)=>[chk(d,"igmp","IGMP Snooping"),h("p",{},h("label",{},h("input",{type:"checkbox",checked:d.iptv,onchange:e=>{d.iptv=e.target.checked;p()}})," Ativar IPTV")),d.iptv&&field("Modo",sel(d,"iptvMode",["Ponte","Personalizado"])),d.iptv&&field("Porta de IPTV",sel(d,"iptvPort",["LAN 1","LAN 2","LAN 3","LAN 4"]))]),
 "Servidor DHCP":()=>form("Servidor DHCP",d=>[chk(d,"dhcp","Ativar servidor DHCP"),field("Início do pool",inp(d,"d1")),field("Fim do pool",inp(d,"d2")),field("Gateway Padrão",h("input",{value:d.lan,disabled:true})),field("DNS primário (vazio = o roteador)",dnsInp(d,"dns1")),field("DNS secundário",dnsInp(d,"dns2"))],d=>{if([d.d1,d.d2].some(x=>ipn(x)===null||!same(x,d.lan)))return "O pool deve estar na mesma sub-rede da LAN.";if(ipn(d.d1)>ipn(d.d2))return "O início do pool é maior que o fim.";if([d.dns1,d.dns2].some(x=>x&&ipn(x)===null))return "DNS inválido."}),
 "Configurações sem fio":()=>form("Configurações sem fio",wifiFields,wifiCheck),
@@ -489,7 +492,7 @@ const ruleFor=(r,pc)=>((r&&r.s&&r.s.parent)||[]).find(x=>normMac(x[0])===normMac
 const note=t=>h("div",{class:"note"},t);
 Object.assign(PAGES,{
 "DNS Dinâmico":()=>form("DNS Dinâmico",d=>[chk(d.ddns,"on","Ativar DNS dinâmico"),field("Provedor",sel(d.ddns,"prov",["TP-Link","NO-IP","DynDNS"])),field("Domínio",inp(d.ddns,"dom")),field("Usuário",inp(d.ddns,"user")),field("Senha",inp(d.ddns,"pass","password")),field("Status",h("b",{class:d.ddns.on&&online()?"ok":"err"},d.ddns.on&&online()?"Atualizado":"Desativado ou sem internet"))],d=>d.ddns.on&&(!d.ddns.dom.includes(".")||!d.ddns.user||!d.ddns.pass)&&"Preencha domínio, usuário e senha."),
-"OneMesh":()=>form("OneMesh",d=>[chk(d,"mesh","Ativar OneMesh"),note("Aparelhos compatíveis na rede formam uma malha com o mesmo nome e senha. Neste simulador não há extensor OneMesh no catálogo.")]),
+"OneMesh":()=>form("OneMesh",d=>[chk(d,"mesh","Ativar OneMesh"),h("h3",{},"Dispositivos OneMesh"),(()=>{const l=P.devs.filter(x=>x.type==="re"&&x.re.parent===cur.id);return l.length?h("table",{},h("tr",{},["Nome","Situação","Sinal"].map(t=>h("th",{},t))),l.map(x=>{const k=reLink(x);return h("tr",{},h("td",{},x.name),h("td",{},k?(k.mesh?"Conectado na malha":"Repetidor comum"):"Desconectado"),h("td",{},k?k.v+" dBm":"-"))})):h("p",{},"Nenhum extensor conectado.")})(),note("Ligue o OneMesh, salve e conecte o extensor pelo botão WPS ou pelo assistente dele.")]),
 "WPS":()=>{const msg=h("p"),list=P.devs.filter(c=>isWifi(c)&&!linkAt(c.id,"Ethernet")&&!assoc(c)),v={id:list[0]?.id};
  return [h("h2",{},"WPS"),...form("Ajuste do WPS",d=>[chk(d,"wps","WPS ligado")]).slice(1),h("h3",{},"Conectar um aparelho sem digitar a senha"),
   list.length?field("Aparelho com WPS acionado",sel(v,"id",list.map(c=>[c.id,c.name]))):h("p",{},"Nenhum notebook ou celular esperando conexão."),
@@ -553,9 +556,9 @@ function frame(ms){
  requestAnimationFrame(frame);view();if($("modal").style.display==="flex")return;drawPackets(ms);
  const clients=P.devs.map(c=>({c,a:radio(c)})).filter(x=>x.a);
  clients.forEach(({c,a},n)=>{
-  const p=center(a.r),q=center(c),L=Math.hypot(q[0]-p[0],q[1]-p[1]);if(L<30)return;
-  const walls=P.walls.map(w=>{const t=cross(p,q,w);return t===null?null:{d:t*L,w,loss:MAT[w.m]["l"+a.b]}}).filter(Boolean);
-  const cable=(fullPath?wired(a.r):[a.r]).map(center),seg=cable.slice(1).map((e,i)=>Math.hypot(e[0]-cable[i][0],e[1]-cable[i][1])),C=seg.reduce((v,x)=>v+x,0),T=C+L;
+  const p=center(a.via||a.r),q=center(c),L=Math.hypot(q[0]-p[0],q[1]-p[1]);if(L<30)return;
+  const walls=P.walls.map(w=>{const t=cross(p,q,w);return t===null?null:{d:t*L,w,loss:MAT[w.m]["l"+a.b]}}).filter(Boolean).filter((x,i,all)=>!all.some((y,j)=>Math.abs(y.d-x.d)<2&&(y.loss>x.loss||(y.loss===x.loss&&j<i))));
+  const cable=(a.via?[a.via]:fullPath?wired(a.r):[a.r]).map(center),seg=cable.slice(1).map((e,i)=>Math.hypot(e[0]-cable[i][0],e[1]-cable[i][1])),C=seg.reduce((v,x)=>v+x,0),T=C+L;
   const phase=((ms*.14+n*97)%(2*T)),back=phase>T,along=back?2*T-phase:phase,dir=back?-1:1,pos=along-C;
   if(pos<0){let rest=along,i=0;while(i<seg.length-1&&rest>seg[i])rest-=seg[i++];const A=cable[i],B=cable[i+1],t=seg[i]?rest/seg[i]:0,x=A[0]+(B[0]-A[0])*t,y=A[1]+(B[1]-A[1])*t;
    cx.fillStyle=back?"#2471c8":"#e3a600";cx.strokeStyle="#fff";cx.lineWidth=2;cx.beginPath();cx.arc(x,y,7,0,7);cx.fill();cx.stroke();cx.font="bold 11px system-ui";cx.textAlign="center";cx.fillStyle="#333";cx.fillText("no cabo",x,y+22);return}
@@ -580,7 +583,7 @@ function add(key){const type=TYPES[key].fam,n=++P.n,c=P.devs.filter(d=>(d.m||d.t
  d.id="d"+n;d.name=TYPES[key].name+(c>1||isClient(d)?" "+c:"");d.x=40+(i%4)*260;d.y=80+Math.floor(i/4)*170;P.devs.push(d);save();board()}
 function sample(key){const m=TYPES[key],type=m.fam,d={id:"d0",type,name:m.name,x:0,y:0};if(key!==type)d.m=key;
  if(type==="c6"){d.s=structuredClone(DEF);if(m.brand==="Intelbras")Object.assign(d.s,{lan:"10.0.0.1",d1:"10.0.0.100",d2:"10.0.0.199",sec2:"Sem segurança",sec5:"Sem segurança"});if(key!=="c6"){const n=m.brand==="Intelbras"?"INTELBRAS":m.brand+"_"+m.name.replace(/\W/g,"").slice(-4);d.s.s2=n;d.s.s5=n+"_5G";if(m.g24)d.s.on5=false}}
- if(type==="mk"){d.ros=newRos();if(m.os)factory(d)}if(type==="sg")d.sg=newSg(m);if(type==="ap")d.ap=newAp(m);if(type==="isp")d.kind="dhcp";if(isClient(d)){d.net={dhcp:true};d.spd=m.spd}return d}
+ if(type==="mk"){d.ros=newRos();if(m.os)factory(d)}if(type==="sg")d.sg=newSg(m);if(type==="ap")d.ap=newAp(m);if(type==="re")d.re={parent:null,ssid:"",key:""};if(type==="isp")d.kind="dhcp";if(isClient(d)){d.net={dhcp:true};d.spd=m.spd}return d}
 let brand="Todas";
 function pal(){
  const b=(l,f,on)=>h("button",{class:on?"on":"",onclick:f},l);
@@ -590,7 +593,7 @@ function pal(){
  $("pal").replaceChildren(...[h("b",{},"Marca"),h("select",{value:brand,onchange:e=>{brand=e.target.value;pal()}},brands.map(x=>h("option",{value:x},x))),...cats.flatMap(c=>{const l=Object.keys(TYPES).filter(k=>TYPES[k].cat===c&&fits(k));return l.length?[h("b",{},c),...l.map(thumb)]:[]}),
   h("hr"),h("b",{},"Paredes"),h("small",{},tool?"Arraste no quadro para desenhar.":"Escolha o material."),...Object.entries(MAT).map(([k,m])=>{const e=b(`${m.n} (−${m.l2}/−${m.l5} dB)`,()=>{tool=tool===k?null:k;pal();board()},tool===k);e.style.borderLeft="8px solid "+m.c;return e}),
   tool&&b("Parar de desenhar",()=>{tool=null;pal();board()}),h("hr"),b(fullPath?"Onda: até o PC":"Onda: até o roteador",()=>{fullPath=!fullPath;pal()},fullPath),
-  b("Limpar quadro",()=>ask("Apagar tudo do quadro?",()=>{P={devs:[],links:[],walls:[],n:0};pending=null;learned={};queue=[];step=null;save();board()}))].filter(Boolean));
+  b("Limpar quadro",()=>ask("Apagar tudo do quadro?",()=>{P={devs:[],links:[],walls:[],plan:[],n:0};pending=null;learned={};queue=[];step=null;save();board()}))].filter(Boolean));
  $("board").style.cursor=tool?"crosshair":"";$("inner").style.touchAction=tool?"none":"";
 }
 let sel1="",sel2="",selF=0;
@@ -629,6 +632,31 @@ function moreBox(d){
  if(d.type==="c6")out.push(h("div",{class:"row"},h("button",{onclick:()=>{d.s.power=!d.s.power;save();openDev(d)}},d.s.power?"Desligar":"Ligar"),h("button",{onclick:()=>{if(d.s.power)ask("Segurar Reset e voltar ao padrão de fábrica?",()=>{d.s=structuredClone(DEF);save();openDev(d)})}},"Apertar Reset")),h("p",{},"Para configurar, ligue um PC numa porta LAN e acesse pelo navegador em "+d.s.lan+"."));
  return out;
 }
+function renameBtn(d,back){return h("button",{class:"ren",onclick:()=>{
+ const inp=h("input",{value:d.name,maxlength:30,"aria-label":"Nome do equipamento",onkeydown:e=>{if(e.key==="Enter")ok();e.stopPropagation()}});
+ const ok=()=>{const v=inp.value.trim().replace(/\s+/g," "),host=hostName({name:v});
+  if(!host)return toast("Digite um nome com letras ou números.");
+  if(P.devs.some(x=>x!==d&&(hostName(x)===host||x.orig===v)))return toast("Já existe um equipamento com esse nome.");
+  if(v!==d.name){d.orig=d.orig||d.name;d.name=v;if(d.orig===v)delete d.orig;save();board()}
+  back(d)};
+ $("mh").replaceChildren(inp,h("button",{class:"p",onclick:ok},"Salvar nome"),h("button",{onclick:()=>back(d)},"Cancelar"));inp.focus();inp.select()}},"✎ Renomear")}
+/* descrição com o acesso de fábrica e o IP atual */
+function accessBox(d){
+ const t=T(d),os=t.os;let ip,login;
+ if(d.type==="c6"){ip=sample(d.m||"c6").s.lan;login="não vem com usuário nem senha: você cria a senha no primeiro acesso"}
+ else if(d.type==="mk"&&os==="forti"){ip="192.168.1.99";login="usuário admin, sem senha"}
+ else if(d.type==="mk"&&os==="ng"){const g=ngOf(d);ip=g.ip+(g.port===443?"":" (porta "+g.port+")");login=`usuário ${g.user}, senha ${g.pwd}`}
+ else if(d.type==="mk"&&os==="pf"){ip="192.168.1.1";login=`usuário ${t.user||"admin"}, senha ${t.defpwd||"pfsense"}`}
+ else if(d.type==="mk"&&os==="ios"){ip="nenhum (configure pelo console)";login="sem usuário e senha no console"}
+ else if(d.type==="mk"){ip="nenhum neste simulador (o aparelho real costuma vir com 192.168.88.1)";login="usuário admin, sem senha"}
+ else if(d.type==="sg"&&t.cli){ip="nenhum (configure pelo console)";login="sem usuário e senha no console"}
+ else if(d.type==="sg"){ip="192.168.0.1 (ou o que o DHCP entregar)";login="usuário admin, senha admin"}
+ else if(d.type==="ap"){ip="entregue pelo DHCP (sem DHCP: 192.168.0.254)";login="usuário admin, senha admin"}
+ else if(d.type==="re"){ip="192.168.0.254 antes de entrar na rede; depois, o que o roteador entregar";login="não vem com senha: você cria no primeiro acesso (no simulador a configuração é por esta janela)"}
+ else if(os==="nas"){ip="entregue pelo DHCP";login="usuário admin, senha admin"}
+ else return null;
+ const now=d.type==="re"?(reLink(d)?"entregue pelo roteador "+reLink(d).r.name:""):ifaces(d).filter(i=>i.ip).map(i=>(d.type==="mk"?i.ifc+": ":"")+i.ip).join(", ");
+ return h("div",{class:"card",id:"access",style:"margin-bottom:8px"},h("b",{},"Acesso"),h("div",{},"IP de fábrica: "+ip),h("div",{},"Login de fábrica: "+login),h("div",{},"IP atual: "+(now||"sem IP")))}
 function openDev(d){
  cur=d;S=d.type==="c6"?d.s:null;
  const pic=h("div",{class:"card"});pic.innerHTML=art(d,true);
@@ -638,7 +666,8 @@ function openDev(d){
  if(d.type==="cam"){const c=ipcfg(d);info.append(h("p",{},c.down?"Sem rede.":"IP: "+c.ip))}
  if(d.type==="prn")info.append(prnPanel(d));
  btns.push(h("button",{onclick:()=>{P.devs=P.devs.filter(x=>x!==d);P.links=P.links.filter(l=>l.a[0]!==d.id&&l.b[0]!==d.id);if(pending&&pending[0]===d.id)pending=null;queue=[];step=null;save();closeModal()}},"Excluir"));
- modal(d.name,btns,pic,h("br"),info);
+ btns.push(renameBtn(d,openDev));
+ modal(d.name,btns,...[accessBox(d),pic,h("br"),info].filter(Boolean));
 }
 function clickPort(d,p){
  const l=linkAt(d.id,p);learned={};
@@ -716,10 +745,10 @@ function sgWeb(d){
  const menus=["Sistema","Portas","VLAN 802.1Q","PVID 802.1Q"],m=d.menu&&menus.includes(d.menu)?d.menu:"Sistema",redo=()=>{learned={};save();board();sgWeb(d)};
  let body;
  if(m==="Sistema"){let ip=g.ip,pw="";body=[field("IP fixo (vazio = DHCP)",h("input",{value:ip,oninput:e=>ip=e.target.value.trim()})),field("Nova senha",h("input",{type:"password",oninput:e=>pw=e.target.value})),h("button",{class:"p",onclick:()=>{if(ip&&ipn(ip)===null)return toast("IP inválido.");const changed=ip!==g.ip;g.ip=ip;if(pw)g.pwd=pw;save();if(changed)w.replaceChildren(h("div",{class:"center"},"IP alterado. Acesse o novo endereço."));else toast("Salvo.")}},"Aplicar")]}
- else if(m==="Portas")body=[h("table",{},P8.map(p=>h("tr",{},h("td",{},"Porta "+p),h("td",{},h("select",{value:g.spd[p]||1000,onchange:e=>{g.spd[p]=+e.target.value;redo()}},[1000,100,10].map(v=>h("option",{value:v},v+" Mbps full"))))))) ];
+ else if(m==="Portas")body=[h("table",{},P8.map(p=>h("tr",{},h("td",{},"Porta "+p),h("td",{},h("select",{value:portSpeed(d,p),onchange:e=>{g.spd[p]=+e.target.value;redo()}},[1000,100,10].map(v=>h("option",{value:v},v+" Mbps full"))))))) ];
  else if(m==="VLAN 802.1Q"){const ids=Object.keys(g.vlans);let id="";const pick=Object.fromEntries(P8.map(p=>[p,""]));
   body=[h("p",{},h("label",{},h("input",{type:"checkbox",checked:g.q,onchange:e=>{g.q=e.target.checked;redo()}})," Ativar VLAN 802.1Q")),g.q?[h("table",{},h("tr",{},h("th",{},"VLAN"),P8.map(p=>h("th",{},p)),h("th")),ids.map(v=>h("tr",{},h("td",{},v),P8.map(p=>h("td",{},g.vlans[v][p]||"–")),h("td",{},v!=="1"&&h("button",{onclick:()=>{delete g.vlans[v];redo()}},"Excluir"))))),
-   h("h3",{},"Criar ou alterar VLAN"),field("ID da VLAN (1 a 4094)",h("input",{oninput:e=>id=e.target.value})),P8.map(p=>field("Porta "+p,h("select",{onchange:e=>pick[p]=e.target.value},[["","Não membro"],["U","Sem tag (untagged)"],["T","Com tag (tagged)"]].map(([k,l])=>h("option",{value:k},l))))),
+   h("h3",{},"Criar ou alterar VLAN"),field("ID da VLAN (1 a 4094)",h("input",{oninput:e=>id=e.target.value})),(P8.length>16?["U","T"]:[]).map(k=>field(k==="U"?"Portas sem tag (ex.: 1-12,24)":"Portas com tag (ex.: 25-28)",h("input",{onchange:e=>{for(const part of e.target.value.split(",")){const[x,y]=part.split("-").map(Number);for(let i=x;i<=(y||x)&&i<=P8.length;i++)if(P8[i-1])pick[P8[i-1]]=k}}}))),(P8.length>16?[]:P8).map(p=>field("Porta "+p,h("select",{onchange:e=>pick[p]=e.target.value},[["","Não membro"],["U","Sem tag (untagged)"],["T","Com tag (tagged)"]].map(([k,l])=>h("option",{value:k},l))))),
    h("button",{class:"p",onclick:()=>{if(!(+id>0&&+id<4095))return toast("ID de VLAN inválido.");g.vlans[+id]=Object.fromEntries(Object.entries(pick).filter(x=>x[1]));redo()}},"Adicionar/Modificar")]:null]}
  else body=[g.q?h("table",{},P8.map(p=>h("tr",{},h("td",{},"Porta "+p),h("td",{},h("select",{value:g.pvid[p]||1,onchange:e=>{g.pvid[p]=+e.target.value;redo()}},Object.keys(g.vlans).map(v=>h("option",{value:v},"PVID "+v))))))):h("div",{class:"note"},"Ative o 802.1Q primeiro.")];
  w.replaceChildren(h("div",{class:"top"},h("b",{},T(d).name),h("button",{onclick:()=>{d.auth=false;sgWeb(d)}},"Sair")),h("div",{class:"adv"},h("div",{class:"side"},menus.map(x=>h("button",{class:x===m?"on":"",onclick:()=>{d.menu=x;sgWeb(d)}},x))),h("div",{class:"page"},h("h2",{},m),body)));
@@ -728,11 +757,12 @@ function go(pc){
  cur=pc;S=null;shown=false;let raw=$("url").value.trim().replace(/^https?:\/\//i,"");
  if(raw&&!raw.includes("/")&&(/\s/.test(raw)||!raw.includes("."))&&ipn(raw)===null){raw=searchUrl(raw);$("url").value=raw}
  let q="";const m=/[?&]q=([^&]*)/.exec(raw);if(m)try{q=decodeURIComponent(m[1].replace(/\+/g," "))}catch(e){q=m[1]}
- const u=raw.toLowerCase().replace(/[\/?].*$/,"").replace(/:8443$/,""),c=ipcfg(pc);
+ const u=raw.toLowerCase().replace(/[\/?].*$/,"").replace(/:(8443|4444|4434|8080|443)$/,""),c=ipcfg(pc);
  const fail=why=>$("win").replaceChildren(h("div",{class:"center"},h("h2",{},"Não é possível acessar esse site"),h("p",{},why)));
  if(c.down)return fail("Sem conexão: o aparelho não está em nenhuma rede.");
  const c6=reach(pc,"nic").ends.find(e=>e.d.type==="c6"&&e.ifc==="lan"&&c.gw===e.d.s.lan);
- const ip=u==="tplinkwifi.net"&&c6?c6.d.s.lan:u;
+ const tl=u==="tplinkwifi.net"&&(c6||reach(pc,"nic").ends.find(e=>e.d.type==="c6"&&e.ifc==="lan"&&T(e.d).brand==="TP-Link"));
+ const ip=tl?ifaces(tl.d)[0].ip:u;
  if(HOSTS[u]){const host=u.replace(/^www\./,"").replace("google.com.br","google.com"),gw=reach(pc,"nic").ends.find(e=>e.d.type==="c6"&&e.ifc==="lan"&&c.gw===e.d.s.lan);
   if(gw&&String((ruleFor(gw.d,pc)||[])[1]||"").toLowerCase().split(",").map(x=>x.trim()).filter(Boolean).some(x=>host.includes(x)))return fail("Site bloqueado pelo Controle dos Pais do roteador.");
   if(!resolve(pc,u))return fail("DNS_PROBE_FINISHED: não foi possível resolver o nome. Confira a internet e o servidor DNS.");
@@ -743,11 +773,13 @@ function go(pc){
  const x=t.d;cur=x;conn(pc,ip,80);arpLearn(pc,ip);
  if(x.type==="c6"&&radio(pc)?.guest&&!x.s.glan)return fail("A rede de convidados não dá acesso ao painel do roteador.");
  if(x.type==="prn")return prnWeb(x);
- if(x.type==="mk"&&T(x).os){if(T(x).os==="ios")return fail("Este roteador não tem página web: configure pelo console.");return T(x).os==="forti"?fgWeb(x):pfWeb(x)}
+ if(x.type==="mk"&&T(x).os){if(T(x).os==="ios")return fail("Este roteador não tem página web: configure pelo console.");return T(x).os==="forti"?fgWeb(x):T(x).os==="ng"?ngWeb(x):pfWeb(x)}
  if(x.type==="mk"){if(!x.ros.www)return fail(u+" recusou a conexão.");return mkWeb(x)}
  if(x.type==="sg"){if(T(x).cli)return fail("Este switch não tem interface web nesta aula: use o console.");return sgWeb(x)}
  if(x.type==="ap"){if(x.ap.adopted&&dev(x.ap.adopted)?.om)return fail("Este AP é gerenciado pelo controlador Omada: a página própria fica desativada.");if(T(x).unifi)return fail("Este AP não tem página própria: ele é gerenciado pelo UniFi Network.");return apWeb(x)}
- if(x.type==="srv")return T(x).ctrl==="omada"?omadaWeb(x):unifiWeb(x);
+ if(isSrvOs(x)){if(T(x).os==="win")return $("win").replaceChildren(h("div",{class:"center"},h("h2",{},"IIS"),h("p",{},srvName(x)+": o Windows Server se administra no próprio servidor (Gerenciador do Servidor).")));
+   if(!x.auth)return loginBox(T(x).brand+" NAS","Usuário",(n,p)=>{if(n!=="admin"||p!=="admin")return false;x.auth=true;$("win").replaceChildren(serverApp(x));return true});return $("win").replaceChildren(serverApp(x))}
+  if(x.type==="srv")return T(x).ctrl==="omada"?omadaWeb(x):unifiWeb(x);
  if(isIb(x))return ibWeb(x);
  if(pc.last!==x.id){auth=false;tab="map";sub="Status";pc.last=x.id}S=x.s;shown=true;panel();
 }
@@ -765,8 +797,8 @@ function desktop(pc){
   paint();win("Conexões de rede",box)};
  const cmd=()=>{const[box,see,i]=cmdApp(pc);win("Prompt de Comando",box,see);i.focus()};
  const icon=(e,l,f)=>h("button",{onclick:f},h("i",{},e),l);
- const desk=h("div",{id:"desk"},h("div",{class:"row",style:"align-items:flex-start;flex-wrap:nowrap;flex:1"},h("div",{id:"icons"},icon("🌐","Navegador",browser),icon("🛡️","Segurança",()=>win("Segurança",secApp(pc))),icon("💾","Backup",()=>win("Backup",bkApp(pc))),icon("🖨️","Impressoras",()=>win("Impressoras e scanners",printApp(pc))),icon("📁","Pasta compartilhada",()=>win("Rede",shareApp(pc))),icon("🖧","Conexões de rede",network),icon("⌨️","Prompt de Comando",cmd)),h("div",{style:"flex:1;min-width:0;padding-top:12px"},apps)),h("div",{id:"task"},h("span",{},"⊞ Iniciar"),h("span",{},radio(pc)?"Wi-Fi conectado":connected(pc)?"Ethernet conectada":"Sem rede")));
- modal(pc.name+": área de trabalho (simulada)",[h("button",{onclick:()=>openDev(pc)},isWifi(pc)?"Rede (Wi-Fi e cabo)":"Ver portas")],desk);
+ const desk=h("div",{id:"desk"},h("div",{class:"row",style:"align-items:flex-start;flex-wrap:nowrap;flex:1"},h("div",{id:"icons"},icon("🌐","Navegador",browser),icon("🛡️","Segurança",()=>win("Segurança",secApp(pc))),icon("💾","Backup",()=>win("Backup",bkApp(pc))),icon("🖨️","Impressoras",()=>win("Impressoras e scanners",printApp(pc))),icon("📁","Pasta compartilhada",()=>win("Rede",shareApp(pc))),icon("🖧","Conexões de rede",network),icon("⌨️","Prompt de Comando",cmd),isSrvOs(pc)?icon("🗄️",T(pc).os==="nas"?"Painel do NAS":"Gerenciador do Servidor",()=>win("Servidor",serverApp(pc))):null,["pc","note"].includes(pc.type)?icon("👤","Conta e domínio",()=>win("Conta e domínio",accountApp(pc))):null,["pc","note"].includes(pc.type)?icon("🗂️","Explorador de Arquivos",()=>win("Arquivos",explorerApp(pc))):null),h("div",{style:"flex:1;min-width:0;padding-top:12px"},apps)),h("div",{id:"task"},h("span",{},"⊞ Iniciar"),h("span",{},radio(pc)?"Wi-Fi conectado":connected(pc)?"Ethernet conectada":"Sem rede")));
+ modal(pc.name+": área de trabalho (simulada)",[h("button",{onclick:()=>openDev(pc)},isWifi(pc)?"Rede (Wi-Fi e cabo)":"Ver portas"),renameBtn(pc,desktop)],desk);
 }
 /* ---------- access points e controlador UniFi ---------- */
 const apIp=d=>d.ap.ip||dhcpAddr(d,"mgmt",20)||"192.168.0.254";
@@ -792,11 +824,12 @@ function unifiWeb(srv){
   h("button",{class:"p",onclick:()=>{if(!s||k.length<8)return msg.textContent="Informe o nome e uma senha de 8 ou mais caracteres.";u.ssid=s;u.key=k;push()}},"Aplicar nos APs"),msg));
 }
 /* ---------- console Cisco IOS ---------- */
-function iosPort(d,t){const m=/^(f|fa|fastethernet|g|gi|gigabitethernet) ?0\/(\d+)$/i.exec(t);if(!m)return null;const n=(m[1][0].toLowerCase()==="f"?"Fa0/":"Gi0/")+m[2];return T(d).ports.includes(n)?n:null}
+function iosPort(d,t){const m=/^(f|fa|fastethernet|g|gi|gigabitethernet|te|tengigabitethernet) ?([\d\/]+)$/i.exec(t.trim());if(!m)return null;const k=m[1][0].toLowerCase(),n=(k==="f"?"fa":k==="t"?"te":"gi")+m[2];return T(d).ports.find(p=>p.toLowerCase()===n)||null}
 function iosSet(d,p,mode,vid){const g=d.sg;for(const v in g.vlans)delete g.vlans[v][p];
  if(mode==="trunk"){g.trunk[p]=true;g.pvid[p]=1;for(const v in g.vlans)g.vlans[v][p]=v==="1"?"U":"T"}
  else{delete g.trunk[p];g.pvid[p]=vid;g.vlans[vid]=g.vlans[vid]||{};g.vlans[vid][p]="U";for(const x in g.trunk)g.vlans[vid][x]="T"}}
-function iosRun(d,line){
+function iosRun(d,line,inRange){
+ if(!inRange){const r=iosRange(d,line);if(r!==null)return r}
  const g=d.sg,c=d.cons=d.cons||{mode:">"},t=line.trim().replace(/\s+/g," ").toLowerCase(),bad="% Invalid input detected.";
  g.host=g.host||"Switch";g.names=g.names||{};g.trunk=g.trunk||{};g.access=g.access||{};
  if(!t)return"";
@@ -855,7 +888,7 @@ const TIPS={cloud:["Internet","É a rede pública. Sozinha não entrega nada à 
  wall:["Paredes","Cada material tira força do sinal. Metal e concreto atrapalham muito mais que drywall.","wifi"],
  packet:["Pacotes","Antes do primeiro envio, o computador pergunta a todos quem tem aquele IP (ARP). Depois os dados vão ao destino.","redes"],
  web:["Painel do aparelho","Você acessa pelo IP dele, a partir de um computador que está na mesma rede.","ip"]};
-const tipKey=d=>d.type==="ap"?(T(d).unifi?"unifi":"ap"):d.type==="sg"&&T(d).cli?"cisco":["sf","sw8"].includes(d.type)?"sw":d.type==="phone"?"note":d.type;
+const tipKey=d=>d.type==="re"?"ap":d.type==="ap"?(T(d).unifi?"unifi":"ap"):d.type==="sg"&&T(d).cli?"cisco":["sf","sw8"].includes(d.type)?"sw":d.type==="phone"?"note":d.type;
 VID.print=["Adicionar impressora de rede no Windows 11",YT+"watch?v=eE316e1uw9I"];
 const vLink=k=>{const[n,u]=VID[k];return h("div",{},h("a",{href:u,target:"_blank",rel:"noopener noreferrer"},"▶ Assistir: "+n),h("div",{class:"url"},u))};
 const tipCard=k=>{const[t,x,v]=TIPS[k];return h("div",{class:"note tip"},h("b",{},t),h("div",{},x),vLink(v))};
@@ -920,10 +953,10 @@ let W=2400,H=1600;
 function setZoom(z){const b=$("board"),old=Z,cx_=(b.scrollLeft+b.clientWidth/2)/old,cy_=(b.scrollTop+b.clientHeight/2)/old;Z=Math.min(2,Math.max(.4,Math.round(z*10)/10));
  const i=$("inner");i.style.transform=`scale(${Z})`;i.style.transformOrigin="0 0";i.style.marginRight=W*(Z-1)+"px";i.style.marginBottom=H*(Z-1)+"px";
  b.scrollLeft=cx_*Z-b.clientWidth/2;b.scrollTop=cy_*Z-b.clientHeight/2;$("zv").textContent=Math.round(Z*100)+"%";saveV()}
-function fit(){if(!P.devs.length)return setZoom(1);const b=$("board"),x1=Math.min(...P.devs.map(d=>d.x)),y1=Math.min(...P.devs.map(d=>d.y)),x2=Math.max(...P.devs.map(d=>d.x+130)),y2=Math.max(...P.devs.map(d=>d.y+120));
+function fit(){const pl=(P.plan||[]).filter(o=>o.t==="room");if(!P.devs.length&&!pl.length)return setZoom(1);const b=$("board"),x1=Math.min(...P.devs.map(d=>d.x),...pl.map(o=>o.x)),y1=Math.min(...P.devs.map(d=>d.y),...pl.map(o=>o.y)),x2=Math.max(...P.devs.map(d=>d.x+130),...pl.map(o=>o.x+o.w)),y2=Math.max(...P.devs.map(d=>d.y+120),...pl.map(o=>o.y+o.h));
  setZoom(Math.floor(Math.min((b.clientWidth-40)/(x2-x1),(b.clientHeight-40)/(y2-y1),1.5)*10)/10);b.scrollLeft=x1*Z-20;b.scrollTop=y1*Z-20}
 /* ícones alternativos (desenhos próprios); a janela do aparelho continua com as portas reais */
-const kind=d=>d.type==="sg"?"switch":["sw","sf","sw8"].includes(d.type)?"switch":d.type==="c6"?"router":d.type==="mk"?"firewall":d.type;
+const kind=d=>d.type==="re"?"ap":d.type==="sg"?"switch":["sw","sf","sw8"].includes(d.type)?"switch":d.type==="c6"?"router":d.type==="mk"?"firewall":d.type;
 const GLYPH={
  cloud:'<path d="M26 52C8 52 7 30 25 29C23 10 52 3 63 19C76 8 97 17 92 33C112 34 111 52 92 52Z"/>',
  router:'<circle cx="60" cy="35" r="28"/><path d="M42 35h36M70 27l8 8-8 8M50 27l-8 8 8 8M60 17v36M52 25l8-8 8 8M52 45l8 8 8-8" fill="none"/>',
@@ -978,9 +1011,9 @@ const paintHist=()=>{const u=$("undo"),r=$("redo");if(u)u.disabled=!past.length;
 const histReset=()=>{past=[];future=[];group=false;lastP=JSON.stringify(P);lastS=sig();paintHist()};
 const _save=save;save=()=>{_save();if(restoring)return;const now=sig();if(now!==lastS){if(!group){past.push(lastP);if(past.length>60)past.shift();group=true;setTimeout(()=>group=false,0)}future=[];lastS=now}lastP=JSON.stringify(P);paintHist()};
 /* quando o quadro infinito desloca tudo, o histórico desloca junto e não vira um passo novo */
-const moved=(txt,dx,dy)=>{const q=JSON.parse(txt);for(const d of q.devs){d.x+=dx;d.y+=dy}for(const w of q.walls||[]){w.x1+=dx;w.x2+=dx;w.y1+=dy;w.y2+=dy}return JSON.stringify(q)};
+const moved=(txt,dx,dy)=>{const q=JSON.parse(txt);for(const d of q.devs){d.x+=dx;d.y+=dy}for(const w of q.walls||[]){w.x1+=dx;w.x2+=dx;w.y1+=dy;w.y2+=dy}for(const o of q.plan||[]){o.x+=dx;o.y+=dy}return JSON.stringify(q)};
 const _shift=shiftWorld;shiftWorld=(dx,dy)=>{if(!dx&&!dy)return;const was=restoring;restoring=true;past=past.map(t=>moved(t,dx,dy));future=future.map(t=>moved(t,dx,dy));lastP=moved(lastP,dx,dy);lastS=JSON.stringify(JSON.parse(lastP),(k,v)=>["lease","auth","cons"].includes(k)?undefined:v);_shift(dx,dy);restoring=was};
-function travel(from,to){if(!from.length)return;to.push(JSON.stringify(P));P=JSON.parse(from.pop());P.walls=P.walls||[];learned={};queue=[];step=null;pending=null;seen=null;clearSel();restoring=true;save();restoring=false;lastP=JSON.stringify(P);lastS=sig();board();paintHist()}
+function travel(from,to){if(!from.length)return;to.push(JSON.stringify(P));P=JSON.parse(from.pop());P.walls=P.walls||[];P.plan=P.plan||[];learned={};queue=[];step=null;pending=null;seen=null;clearSel();restoring=true;save();restoring=false;lastP=JSON.stringify(P);lastS=sig();board();paintHist()}
 const undo=()=>travel(past,future),redo=()=>travel(future,past);
 addEventListener("keydown",e=>{if(!(e.ctrlKey||e.metaKey)||$("modal").style.display==="flex"||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;const k=e.key.toLowerCase();
  if(k==="z"&&!e.shiftKey){e.preventDefault();undo()}else if(k==="y"||k==="z"){e.preventDefault();redo()}});
@@ -1010,11 +1043,11 @@ const _pal3=pal;pal=()=>{_pal3();
 const HOSTS={"google.com":"142.250.79.46","www.google.com":"142.250.79.46","youtube.com":"142.250.218.14","www.youtube.com":"142.250.218.14","tp-link.com":"13.35.120.10"};
 /* DNS públicos mais usados; um IP público qualquer não responde como DNS */
 const PUBDNS={"8.8.8.8":"Google","8.8.4.4":"Google (secundário)","1.1.1.1":"Cloudflare","1.0.0.1":"Cloudflare (secundário)","9.9.9.9":"Quad9","208.67.222.222":"OpenDNS","208.67.220.220":"OpenDNS (secundário)"};
-function dnsOk(pc,s){if(!s||(isPublic(s)&&!PUBDNS[s])||!ping(pc,s))return false;
- if(!isPublic(s)){const e=route(pc,s).segs.at(-1)?.end;if(!e)return false;if(e.d.type==="c6"&&!routerOnline(e.d))return false;if(e.d.type==="mk"&&!(e.d.ros.dnsRemote&&e.d.ros.dns&&mkWan(e.d)))return false}
+function dnsOk(pc,s){if(s&&pc.win&&pc.win.dns&&s===ipcfg(pc).ip)return route(pc,"8.8.8.8").ok;if(!s||(isPublic(s)&&!PUBDNS[s])||!ping(pc,s))return false;
+ if(!isPublic(s)){const e=route(pc,s).segs.at(-1)?.end;if(!e)return false;if(e.d.type==="c6"&&!routerOnline(e.d))return false;if(e.d.type==="mk"&&!(e.d.ros.dnsRemote&&e.d.ros.dns&&mkWan(e.d)))return false;if(!["c6","mk"].includes(e.d.type)&&!(e.d.win&&e.d.win.dns&&route(e.d,"8.8.8.8").ok))return false}
  return true}
 const dnsUsed=pc=>{const c=ipcfg(pc);return c.down?null:[c.dns,c.dns2].find(s=>dnsOk(pc,s))||null};
-function resolve(pc,name){const ip=HOSTS[name];return ip&&dnsUsed(pc)?ip:null}
+function resolve(pc,name){const ad=adResolve(pc,name);if(ad)return ad;const ip=HOSTS[name];return ip&&dnsUsed(pc)?ip:null}
 const dnsList=()=>h("datalist",{id:"dnsl"},Object.entries(PUBDNS).map(([ip,n])=>h("option",{value:ip},n)));
 const dnsInp=(o,k)=>{const i=inp(o,k);i.setAttribute("list","dnsl");return h("span",{},i,dnsList())};
 /* ---------- internet simulada ---------- */
@@ -1151,9 +1184,9 @@ function netstat_(pc,args){const o=args.join("").toLowerCase().replace(/-/g,""),
  return l.join("\n")}
 function nslookup_(pc,args){const[q,sv]=args,n=ipcfg(pc);const server=sv?(look(pc,sv)||sv):dnsUsed(pc)||n.dns;
  if(!server||!dnsOk(pc,server))return`DNS request timed out.\n    timeout was 2 seconds.\nServidor:  UnKnown\nAddress:  ${server||"(nenhum)"}\n\nDNS request timed out.\n*** Tempo limite da solicitação para UnKnown atingido`;
- const head=`Servidor:  ${PUBDNS[server]?PUBDNS[server].split(" ")[0].toLowerCase()+"-dns":"roteador"}\nAddress:  ${server}\n`;if(!q)return"Servidor DNS padrão\n"+head;
+ const head=`Servidor:  ${PUBDNS[server]?PUBDNS[server].split(" ")[0].toLowerCase()+"-dns":(P.devs.filter(x=>x.win&&x.win.dns&&ipcfg(x).ip===server).map(srvName)[0]||"roteador")}\nAddress:  ${server}\n`;if(!q)return"Servidor DNS padrão\n"+head;
  if(ipn(q)!==null){const nm=nameOfIp(pc,q);return head+(nm?`\nNome:    ${nm}\nAddress:  ${q}`:`\n*** ${q}: Non-existent domain`)}
- const ip=HOSTS[q.toLowerCase()];if(ip)(dnsC[pc.id]=dnsC[pc.id]||{})[q.toLowerCase()]=ip;return head+(ip?`\nNão é resposta autoritativa:\nNome:    ${q}\nAddress:  ${ip}`:`\n*** ${q}: Non-existent domain`)}
+ const ip=adResolve(pc,q.toLowerCase())||HOSTS[q.toLowerCase()];if(ip)(dnsC[pc.id]=dnsC[pc.id]||{})[q.toLowerCase()]=ip;return head+(ip?`\nNão é resposta autoritativa:\nNome:    ${q}\nAddress:  ${ip}`:`\n*** ${q}: Non-existent domain`)}
 /* quais portas cada aparelho atende */
 const openPorts=d=>d.type==="mk"?(T(d).os?[22,80,443]:[22,23,...(d.ros.www===false?[]:[80]),8291]):["c6","sg","ap"].includes(d.type)?[80,443]:d.type==="srv"?[80,445,3389,...(d.hasUnifi||T(d).ctrl?[8043,8443]:[])]:d.type==="prn"?[80,631,9100]:["pc","note"].includes(d.type)?[135,445]:[];
 function tcp(pc,host,port){const ip=look(pc,host);if(!ip)return{ip,ok:false,why:"Não foi possível resolver o nome do host."};const r=route(pc,ip,{proto:"tcp",port});
@@ -1192,7 +1225,8 @@ const CMD_HELP=`Comandos de rede disponíveis:
   telnet host porta   ssh usuario@host   ftp host   curl [-I] endereço
   cls   help`;
 function cmdRun(pc,line){const[c0,...args]=line.split(/\s+/),c=c0.toLowerCase().replace(/\.exe$/,""),n=ipcfg(pc),a0=(args[0]||"").toLowerCase();
- if(c==="help"||c==="?"||c==="/?")return CMD_HELP;
+ if(c==="help"||c==="?"||c==="/?")return CMD_HELP+"\n  Domínio: whoami  gpupdate /force  net user /domain  net group /domain  net use Z: \\\\SERVIDOR\\Pasta";
+ const dr=domainCmd(pc,c,args);if(dr!==null)return dr;
  if(c==="ipconfig")return ipconfig_(pc,args);
  if(c==="ping")return ping_(pc,args);
  if(c==="tracert")return tracert_(pc,args);
@@ -1204,7 +1238,7 @@ function cmdRun(pc,line){const[c0,...args]=line.split(/\s+/),c=c0.toLowerCase().
  if(c==="getmac")return`\nEndereço físico     Nome do transporte\n=================== ==========================================\n${macOf(pc)}   ${n.down?"Mídia desconectada":"\\Device\\Tcpip_{"+pc.id.toUpperCase()+"}"}`;
  if(c==="hostname")return hostName(pc);
  if(c==="whoami")return hostName(pc).toLowerCase()+"\\aluno";
- if(c==="systeminfo")return`\nNome do host:                 ${hostName(pc)}\nNome do sistema operacional:  Windows (simulado)\nDomínio:                      WORKGROUP\nPlaca(s) de Rede:             ${isWifi(pc)?2:1} NIC(s) instalado(s).\n                              [01]: Controladora Gigabit Ethernet\n                                    Status: ${linkAt(pc.id,"Ethernet")?linkSpeed(linkAt(pc.id,"Ethernet"))+" Mbps":"Mídia desconectada"}\n                                    Endereço(es) IP: ${linkAt(pc.id,"Ethernet")?n.ip:"-"}`+(isWifi(pc)?`\n                              [02]: Adaptador Wireless\n                                    Status: ${radio(pc)?"Conectado a "+radio(pc).ssid:"Desconectado"}`:"");
+ if(c==="systeminfo")return`\nNome do host:                 ${hostName(pc)}\nNome do sistema operacional:  Windows (simulado)\nDomínio:                      ${domainOf(pc)||"WORKGROUP"}\nPlaca(s) de Rede:             ${isWifi(pc)?2:1} NIC(s) instalado(s).\n                              [01]: Controladora Gigabit Ethernet\n                                    Status: ${linkAt(pc.id,"Ethernet")?linkSpeed(linkAt(pc.id,"Ethernet"))+" Mbps":"Mídia desconectada"}\n                                    Endereço(es) IP: ${linkAt(pc.id,"Ethernet")?n.ip:"-"}`+(isWifi(pc)?`\n                              [02]: Adaptador Wireless\n                                    Status: ${radio(pc)?"Conectado a "+radio(pc).ssid:"Desconectado"}`:"");
  if(c==="nbtstat"){if(a0==="-n")return`\nEthernet:\n          Tabela de nomes locais de NetBIOS\n\n       Nome               Tipo         Status\n    ---------------------------------------------\n    ${pad(hostName(pc),16)} <00>  UNIQUE      Registrado\n    WORKGROUP        <00>  GROUP       Registrado`;
   if(a0==="-a"&&args[1]){const l=lanHosts(pc).find(x=>(x.ip===args[1]||hostName(x.d).toLowerCase()===args[1].toLowerCase())&&["pc","srv","note"].includes(x.d.type));return l&&ping(pc,l.ip)?`\n       Nome               Tipo         Status\n    ---------------------------------------------\n    ${pad(hostName(l.d),16)} <00>  UNIQUE      Registrado\n    WORKGROUP        <00>  GROUP       Registrado\n\n    Endereço MAC = ${macOf(l.d)}`:"    Host não encontrado."}return"Uso: nbtstat -n | nbtstat -a IP"}
  if(c==="net"){const rest=args.slice(1);if(a0==="view")return netview_(pc,rest);
@@ -1256,14 +1290,179 @@ Object.assign(MODELS,{
  w51200:rt("Intelbras","W5-1200GS",3,1000,4,"#1b1d20"),
  oc200:{fam:"srv",ctrl:"omada",brand:"TP-Link Omada",name:"Controlador OC200",ports:["Ethernet"],spd:100,cat:"Access point"},
  eap245:{fam:"ap",brand:"TP-Link Omada",name:"EAP245",ports:["LAN"],spd:1000,cat:"Access point"}});
+Object.assign(TYPES,{re:{fam:"re",brand:"TP-Link",name:"Extensor RE315",ports:[],spd:100,cat:"Access point"},re505x:{fam:"re",brand:"TP-Link",name:"Extensor RE505X",ports:[],spd:1000,cat:"Access point"},re605x:{fam:"re",brand:"TP-Link",name:"Extensor RE605X",ports:[],spd:1000,cat:"Access point"}});
 Object.assign(TYPES,MODELS);
+/* ---------- mais switches, firewalls e servidores ---------- */
+const swcli=(brand,name,ports,extra={})=>({fam:"sg",cli:true,brand,name,ports,spd:1000,cat:"Switches e hub",...extra});
+const up4=(pre,from)=>[0,1,2,3].map(i=>pre+(from+i));
+Object.assign(MODELS,{
+ dn1524:swcli("Dell","N1524 (24 portas)",[...nums(24,"Gi1/0/"),...up4("Te1/0/",1)]),
+ dn1548:swcli("Dell","N1548 (48 portas)",[...nums(48,"Gi1/0/"),...up4("Te1/0/",1)]),
+ c2960x:swcli("Cisco","Catalyst 2960-X 48TS",nums(52,"Gi1/0/")),
+ c9200:swcli("Cisco","Catalyst 9200L-24T",nums(28,"Gi1/0/")),
+ aruba24:swg("HPE Aruba","Instant On 1930 24G",28),
+ aruba48:swg("HPE Aruba","Instant On 1930 48G",52),
+ sg1428:swg("TP-Link","TL-SG1428PE (28 portas)",28),
+ sg3452:swg("TP-Link","TL-SG3452 (52 portas)",52),
+ dgs28:swg("D-Link","DGS-1210-28",28),
+ dgs52:swg("D-Link","DGS-1210-52",52),
+ isg24:swg("Intelbras","SG 2404 MR",28),
+ usw24:swg("Ubiquiti","USW-24",26),
+ usw48:swg("Ubiquiti","USW-48",52),
+ crs326:swg("MikroTik","CRS326-24G (SwOS)",26),
+ gs724:swg("Netgear","GS724T",26),
+ sg1024:swm("TP-Link","TL-SG1024D (24 portas)",24,1000),
+ sg1048:swm("TP-Link","TL-SG1048 (48 portas)",48,1000),
+ isf24:swm("Intelbras","SF 2400 QR+",24,100),
+ isg24n:swm("Intelbras","SG 2400 QR+",24,1000),
+ des1024:swm("D-Link","DES-1024D",24,100),
+ fg60f:{fam:"mk",os:"forti",brand:"Fortinet",name:"FortiGate 60F",ports:["wan","lan1","lan2","lan3","lan4","lan5"],spd:1000,cat:"Roteador e firewall"},
+ fg80f:{fam:"mk",os:"forti",brand:"Fortinet",name:"FortiGate 80F",ports:["wan",...nums(8,"lan")],spd:1000,cat:"Roteador e firewall"},
+ pf4200:{fam:"mk",os:"pf",brand:"Netgate (pfSense)",name:"Netgate 4200 pfSense",ports:["WAN","LAN","OPT"],spd:1000,cat:"Roteador e firewall"},
+ opn:{fam:"mk",os:"pf",brand:"Deciso (OPNsense)",name:"DEC750 OPNsense",ports:["WAN","LAN","OPT"],spd:1000,cat:"Roteador e firewall",ui:"OPNsense",user:"root",defpwd:"opnsense"},
+ xgs107:{fam:"mk",os:"ng",ng:"sophos",brand:"Sophos",name:"Sophos XGS 107",ports:["WAN","LAN1","LAN2","LAN3"],spd:1000,cat:"Roteador e firewall"},
+ tz270:{fam:"mk",os:"ng",ng:"sonic",brand:"SonicWall",name:"SonicWall TZ270",ports:["X1","X0","X2","X3"],spd:1000,cat:"Roteador e firewall"},
+ pa440:{fam:"mk",os:"ng",ng:"palo",brand:"Palo Alto",name:"PA-440",ports:["eth1/1","eth1/2","eth1/3","eth1/4"],spd:1000,cat:"Roteador e firewall"},
+ t25:{fam:"mk",os:"ng",ng:"wg",brand:"WatchGuard",name:"Firebox T25",ports:["eth0","eth1","eth2","eth3"],spd:1000,cat:"Roteador e firewall"},
+ cp1535:{fam:"mk",os:"ng",ng:"cp",brand:"Check Point",name:"Quantum Spark 1535",ports:["WAN","LAN1","LAN2","LAN3"],spd:1000,cat:"Roteador e firewall"},
+ winsrv:{fam:"srv",os:"win",brand:"Microsoft",name:"Windows Server 2022",ports:["Ethernet"],spd:1000,cat:"Computadores"},
+ dellsrv:{fam:"srv",os:"win",brand:"Dell",name:"PowerEdge T150 (Windows Server)",ports:["Ethernet"],spd:1000,cat:"Computadores"},
+ hpesrv:{fam:"srv",os:"win",brand:"HPE",name:"ProLiant ML30 (Windows Server)",ports:["Ethernet"],spd:1000,cat:"Computadores"},
+ nas:{fam:"srv",os:"nas",brand:"Synology",name:"NAS DS224+",ports:["Ethernet"],spd:1000,cat:"Computadores"},
+ qnap:{fam:"srv",os:"nas",brand:"QNAP",name:"NAS TS-233",ports:["Ethernet"],spd:1000,cat:"Computadores"}});
+Object.assign(TYPES,MODELS);
+/* ----- firewalls com painel próprio de cada fabricante ----- */
+const NG={
+ sophos:{title:"Sophos Firewall",ip:"172.16.16.16",port:4444,user:"admin",pwd:"admin",lan:"LAN",wan:"WAN",nav:["Control center","Network","Hosts and services","Rules and policies"],obj:"Hosts and services",pol:"Rules and policies",add:"Add firewall rule",deny:"Drop",allow:"Accept"},
+ sonic:{title:"SonicWall SonicOS",ip:"192.168.168.168",port:443,user:"admin",pwd:"password",lan:"LAN",wan:"WAN",nav:["Home","Network > Interfaces","Object > Address Objects","Policy > Access Rules"],obj:"Object > Address Objects",pol:"Policy > Access Rules",add:"Add Rule",deny:"Deny",allow:"Allow"},
+ palo:{title:"Palo Alto PAN-OS",ip:"192.168.1.1",port:443,user:"admin",pwd:"admin",lan:"trust",wan:"untrust",commit:true,nav:["Dashboard","Network > Interfaces","Objects > Addresses","Policies > Security"],obj:"Objects > Addresses",pol:"Policies > Security",add:"Add",deny:"deny",allow:"allow"},
+ wg:{title:"WatchGuard Fireware",ip:"10.0.1.1",port:8080,user:"admin",pwd:"readwrite",lan:"Trusted",wan:"External",nav:["Front Panel","Network > Interfaces","Firewall > Aliases","Firewall > Firewall Policies"],obj:"Firewall > Aliases",pol:"Firewall > Firewall Policies",add:"Add Policy",deny:"Denied",allow:"Allowed"},
+ cp:{title:"Check Point Quantum Spark",ip:"192.168.1.1",port:4434,user:"admin",pwd:"admin",lan:"LAN",wan:"Internet",nav:["Home","Device > Local Network","Users & Objects > Network Objects","Access Policy > Firewall"],obj:"Users & Objects > Network Objects",pol:"Access Policy > Firewall",add:"New",deny:"Block",allow:"Accept"}};
+const ngOf=d=>NG[T(d).ng];
+function ngFactory(d){const g=ngOf(d),o=d.ros,[wan,...lans]=T(d).ports,pre=g.ip.replace(/\d+$/,"");
+ o.bridges=["lan"];o.bports=lans.map(p=>({bridge:"lan",iface:p}));lanBase(o,"lan",g.ip,pre+"100",pre+"199");if(g.ip===pre+"168")Object.assign(o.pools[0],{ranges:pre+"10-"+pre+"99"});o.dhcpc=[{iface:wan}];o.deny=true;
+ d.ng={pwd:g.pwd,changed:false,dirty:false,objs:{Any:"0.0.0.0/0"},rules:[{name:"LAN_to_WAN",src:"lan",dst:wan,from:"Any",to:"Any",svc:"Any",action:"allow",nat:true}]};ngApply(d)}
+/* objeto pode ser IP, rede ou nome de domínio (FQDN) */
+const fwAddr=v=>v&&HOSTS[String(v).toLowerCase()]?HOSTS[String(v).toLowerCase()]+"/32":v;
+function ngApply(d){const n=d.ng,o=d.ros,ports={Any:undefined,HTTP:"80",HTTPS:"443","HTTP/HTTPS":"80,443",DNS:"53"},any=v=>v==="Any"?undefined:fwAddr(n.objs[v]);
+ o.filter=n.rules.map(r=>({chain:"forward",action:r.action==="allow"?"accept":"drop","in-interface":r.src,"out-interface":r.dst,"src-address":any(r.from),"dst-address":any(r.to),protocol:r.svc==="Any"?undefined:r.svc==="DNS"?"udp":"tcp","dst-port":ports[r.svc]}));
+ o.nat=n.rules.filter(r=>r.action==="allow"&&r.nat).map(r=>({chain:"srcnat",action:"masquerade","out-interface":r.dst}));n.dirty=false}
+function ngWeb(d,page){const g=ngOf(d),n=d.ng,wan=T(d).ports[0];page=page||g.nav[0];
+ if(!d.auth)return loginBox(g.title,"Usuário",(u,p)=>{if(u!==g.user||p!==n.pwd)return false;d.auth=true;ngWeb(d,page);return true});
+ if(!n.changed){let a="",b="";const m=h("p",{class:"err"});return $("win").replaceChildren(h("div",{class:"center"},h("h2",{},"Primeiro acesso: troque a senha padrão"),field("Nova senha",h("input",{type:"password",oninput:e=>a=e.target.value})),field("Confirmar",h("input",{type:"password",oninput:e=>b=e.target.value})),m,h("button",{class:"p",onclick:()=>{if(a.length<8||a!==b||a===g.pwd)return m.textContent="Use 8 caracteres ou mais, iguais nos dois campos.";n.pwd=a;n.changed=true;save();ngWeb(d,page)}},"Salvar")))}
+ const msg=h("p",{class:"ok"}),redo=()=>ngWeb(d,page),changed=()=>{if(g.commit)n.dirty=true;else ngApply(d);learned={};save();redo()},zone=z=>z===wan?g.wan:g.lan;let body;
+ if(page===g.obj){const v={name:"",val:""};body=[table(["Nome","IP, rede ou domínio",""],Object.entries(n.objs).map(([k,x])=>[k,x,k==="Any"?"":h("button",{onclick:()=>{if(n.rules.some(r=>r.from===k||r.to===k))return toast("Objeto em uso por uma regra.");delete n.objs[k];changed()}},"Excluir")])),h("h3",{},"Novo objeto"),field("Nome",inp(v,"name")),field("IP, IP/máscara ou FQDN",inp(v,"val")),
+   h("button",{class:"p",onclick:()=>{const x=v.val.trim().toLowerCase(),[ip,bits]=x.split("/");if(!v.name.trim()||!(HOSTS[x]||(ipn(ip)!==null&&(bits===undefined||+bits<=32))))return toast("Preencha o nome e um IP ou domínio conhecido.");n.objs[v.name.trim()]=HOSTS[x]?x:ip+"/"+(bits||32);changed()}},"Adicionar")]}
+ else if(page===g.pol){const v={name:"",src:"lan",dst:wan,from:"Any",to:"Any",svc:"Any",action:"deny",nat:false},move=(i,k)=>{const j=i+k;if(j<0||j>=n.rules.length)return;[n.rules[i],n.rules[j]]=[n.rules[j],n.rules[i]];changed()},zs=[["lan",g.lan],[wan,g.wan]];
+   body=[table(["#","Nome","De","Para","Origem","Destino","Serviço","Ação","NAT",""],n.rules.map((r,i)=>[i+1,r.name,zone(r.src),zone(r.dst),r.from,r.to,r.svc,r.action==="allow"?g.allow:g.deny,r.nat?"Sim":"Não",h("span",{},h("button",{title:"Subir",onclick:()=>move(i,-1)},"↑"),h("button",{title:"Descer",onclick:()=>move(i,1)},"↓"),h("button",{title:"Excluir",onclick:()=>{n.rules.splice(i,1);changed()}},"✕"))])),
+    h("p",{},h("small",{},"As regras são lidas de cima para baixo. O que não casa com nenhuma é bloqueado.")),h("h3",{},g.add),field("Nome",inp(v,"name")),field("Zona de origem",sel(v,"src",zs)),field("Zona de destino",sel(v,"dst",[...zs].reverse())),field("Origem",sel(v,"from",Object.keys(n.objs))),field("Destino",sel(v,"to",Object.keys(n.objs))),field("Serviço",sel(v,"svc",["Any","HTTP","HTTPS","HTTP/HTTPS","DNS"])),field("Ação",sel(v,"action",[["deny",g.deny],["allow",g.allow]])),h("p",{},chk(v,"nat","NAT (masquerade)")),
+    h("button",{class:"p",onclick:()=>{if(!v.name.trim())return toast("Dê um nome à regra.");n.rules.unshift({...v,name:v.name.trim()});changed()}},"Adicionar no topo")]}
+ else if(page.startsWith("Network")||page.startsWith("Device"))body=[ifForm(d,wan,msg),ifForm(d,"lan",msg),msg];
+ else body=[h("p",{},T(d).name+" (simulado)"),h("p",{},g.wan+": "+(mkWan(d)?"conectada":"sem conexão")),h("p",{},`${n.rules.length} regra(s) de firewall.`)];
+ if(n.dirty)body.unshift(h("div",{class:"note"},"Há mudanças não aplicadas. ",h("button",{class:"p",onclick:()=>{ngApply(d);learned={};save();redo()}},"Commit")));
+ shell(d,g.title+" (simulado)",g.nav.map(p=>[p,()=>ngWeb(d,p)]),page,body,()=>{d.auth=false;ngWeb(d)})}
+
+/* ----- Windows Server (AD, DNS, arquivos) e NAS ----- */
+const isSrvOs=d=>d&&d.type==="srv"&&["win","nas"].includes(T(d).os);
+const srvName=d=>hostName(d);
+function winState(d){return d.win=d.win||{dns:false,ad:null,joined:"",users:{},shares:{},gpo:[],log:[]}}
+const complex=p=>p.length>=8&&[/[a-z]/,/[A-Z]/,/\d/,/[^A-Za-z0-9]/].filter(r=>r.test(p)).length>=3;
+const dcList=()=>P.devs.filter(d=>d.win&&d.win.ad);
+/* o computador só acha o domínio se o DNS dele for o do controlador */
+function dcFor(pc,domain){const c=ipcfg(pc);if(c.down)return null;return dcList().find(s=>{const ip=ipcfg(s).ip;return s.win.ad.domain===String(domain).toLowerCase()&&(s===pc||(s.win.dns&&[c.dns,c.dns2].includes(ip)&&ping(pc,ip)))})||null}
+function adResolve(pc,name){for(const s of dcList()){const dom=s.win.ad.domain,full=srvName(s).toLowerCase()+"."+dom;if((name===dom||name===full)&&dcFor(pc,dom)===s)return ipcfg(s).ip;
+  if(name.endsWith("."+dom)&&dcFor(pc,dom)===s){const x=P.devs.find(d=>d.joined===dom&&hostName(d).toLowerCase()+"."+dom===name);if(x)return ipcfg(x).ip}}return null}
+const domainOf=d=>d.win&&d.win.ad?d.win.ad.domain:d.joined||d.win?.joined||"";
+const netbios=dom=>dom.split(".")[0].toUpperCase();
+const sessionUser=pc=>pc.user?netbios(pc.joined)+"\\"+pc.user:hostName(pc).toLowerCase()+"\\aluno";
+/* grupos que valem para quem está logado */
+const groupsOf=(dc,u)=>["Todos","Usuários do domínio",...(dc.win.users[u]?.groups||[])];
+function checkCred(dc,u,p){const x=dc.win.users[u.toLowerCase()];return !x?"Nome de usuário ou senha incorretos.":x.off?"Sua conta foi desabilitada. Fale com o administrador.":x.pwd!==p?"Nome de usuário ou senha incorretos.":""}
+function joinDomain(pc,domain,user,pwd){domain=domain.trim().toLowerCase();const dc=dcFor(pc,domain);
+ if(!dc)return"Não foi possível contatar um Controlador de Domínio do Active Directory para o domínio \""+domain+"\". Confira se o DNS deste computador é o IP do servidor.";
+ if(!/^administrador$/i.test(user.replace(/^.*\\/,""))||pwd!==dc.win.ad.pwd)return"Nome de usuário ou senha incorretos (use o Administrador do domínio).";
+ pc.joined=domain;delete pc.user;delete pc.cached;dc.win.log.push(hostName(pc)+" ingressou no domínio.");save();return""}
+function logon(pc,user,pwd){user=user.replace(/^.*\\/,"").trim().toLowerCase();const dc=dcFor(pc,pc.joined);
+ if(!dc){if(pc.cached&&pc.cached.u===user&&pc.cached.p===pwd){pc.user=user;save();return""}return"Não há servidores de logon disponíveis para atender ao pedido de logon."}
+ const e=checkCred(dc,user,pwd);if(e)return e;pc.user=user;pc.cached={u:user,p:pwd};applyGpo(pc);save();return""}
+function applyGpo(pc){const dc=dcFor(pc,pc.joined);if(!dc||!pc.user)return false;const gs=groupsOf(dc,pc.user);pc.drives=dc.win.gpo.filter(g=>gs.includes(g.group)).map(g=>({letter:g.letter,path:g.path}));save();return true}
+/* acesso a \\servidor\compartilhamento */
+function openShare(pc,path,cred){const m=/^\\\\([^\\]+)\\?([^\\]*)\\?$/.exec(path.trim());if(!m)return{err:"Use o formato \\\\SERVIDOR\\Pasta."};const[,host,share]=m;
+ let ip=ipn(host)!==null?host:look(pc,host);const srv=ip&&P.devs.find(d=>isSrvOs(d)&&ipcfg(d).ip===ip&&(srvName(d).toLowerCase()===host.toLowerCase()||ipn(host)!==null||host.includes(".")));
+ const byName=!srv&&lanHosts(pc).map(x=>x.d).find(d=>isSrvOs(d)&&srvName(d).toLowerCase()===host.toLowerCase()),s=srv||byName;
+ if(!s||!route(pc,ipcfg(s).ip,{proto:"tcp",port:445}).ok)return{err:"Erro 0x80070035: o caminho da rede não foi encontrado."};
+ const w=winState(s),dom=domainOf(s);let who,groups;
+ if(dom&&pc.user&&pc.joined===dom){const dc=dcList().find(x=>x.win.ad.domain===dom);if(!dc||!ping(s,ipcfg(dc).ip)&&s!==dc)return{err:"O servidor não conseguiu falar com o controlador de domínio."};if(dc.win.users[pc.user]?.off)return{err:"Acesso negado: conta desabilitada."};who=pc.user;groups=groupsOf(dc,who)}
+ else{if(!cred||!cred.u)return{need:true,s};const u=cred.u.replace(/^.*\\/,"").toLowerCase();let db=w;if(dom){db=dcList().find(x=>x.win.ad.domain===dom)?.win||w}const x=db.users[u];if(!x||x.off||x.pwd!==cred.p)return{need:true,s,err:"Nome de usuário ou senha incorretos."};who=u;groups=["Todos",...(dom?["Usuários do domínio"]:[]),...(x.groups||[])]}
+ const list=Object.keys(w.shares);if(!share)return{s,who,list};const name=list.find(x=>x.toLowerCase()===share.toLowerCase());if(!name)return{err:"O nome de rede não pode ser encontrado."};
+ const sh=w.shares[name],perm=groups.map(g=>sh.perm[g]).reduce((a,b)=>b==="RW"||a==="RW"?"RW":b||a,"");
+ if(!perm)return{err:`Acesso negado. ${who} não tem permissão em \\\\${srvName(s)}\\${name}.`};return{s,who,name,sh,perm}}
+/* ----- telas do computador ----- */
+function accountApp(pc){const box=h("div",{class:"page"}),msg=h("p",{class:"err"}),v={dom:"",u:"",p:""};const say=e=>{msg.textContent=e};
+ const paint=()=>{v.u=v.p="";msg.textContent="";
+  if(!pc.joined)box.replaceChildren(h("h2",{},"Nome do computador e domínio"),h("p",{},`Nome: ${hostName(pc)} · Grupo de trabalho: WORKGROUP`),h("h3",{},"Ingressar em um domínio"),field("Domínio",inp(v,"dom")),field("Usuário administrador",inp(v,"u")),field("Senha",inp(v,"p","password")),h("button",{class:"p",onclick:()=>{const e=joinDomain(pc,v.dom,v.u,v.p);if(e)return say(e);paint();toast("Bem-vindo ao domínio "+pc.joined+". O computador foi reiniciado.")}},"Ingressar"),msg);
+  else if(!pc.user)box.replaceChildren(h("h2",{},"Entrar no Windows"),h("p",{},`Domínio: ${netbios(pc.joined)} (${pc.joined})`),field("Usuário",inp(v,"u")),field("Senha",inp(v,"p","password")),h("button",{class:"p",onclick:()=>{const e=logon(pc,v.u,v.p);if(e)return say(e);paint()}},"Entrar"),msg,h("hr"),h("button",{onclick:()=>{delete pc.joined;delete pc.cached;delete pc.drives;save();paint()}},"Sair do domínio"));
+  else box.replaceChildren(h("h2",{},"Conta conectada"),h("p",{},h("b",{},sessionUser(pc))),h("p",{},"Unidades mapeadas: "+((pc.drives||[]).map(x=>x.letter+" "+x.path).join(", ")||"nenhuma")),h("button",{onclick:()=>{delete pc.user;delete pc.drives;save();paint()}},"Sair (logoff)"))};
+ paint();return box}
+function explorerApp(pc){const box=h("div",{class:"page"}),v={path:(pc.drives||[])[0]?.path||"\\\\",u:"",p:"",file:""};
+ const go_=()=>{const r=openShare(pc,v.path,v),out=[h("h2",{},"Explorador de Arquivos"),h("div",{class:"row"},h("input",{value:v.path,"aria-label":"Caminho",style:"max-width:none;flex:1",oninput:e=>v.path=e.target.value,onkeydown:e=>{if(e.key==="Enter")go_()}}),h("button",{class:"p",onclick:go_},"Abrir"))];
+  if((pc.drives||[]).length)out.push(h("p",{},"Unidades: ",pc.drives.map(x=>h("button",{onclick:()=>{v.path=x.path;go_()}},x.letter+" "+x.path))));
+  if(r.err)out.push(h("p",{class:"err"},r.err));
+  if(r.need)out.push(h("h3",{},"Credenciais de rede"),field("Usuário",inp(v,"u")),field("Senha",inp(v,"p","password")),h("button",{class:"p",onclick:go_},"OK"));
+  else if(r.list)out.push(r.list.length?h("p",{},r.list.map(x=>h("button",{onclick:()=>{v.path=`\\\\${srvName(r.s)}\\${x}`;go_()}},"📁 "+x))):h("p",{},"Nenhuma pasta compartilhada."));
+  else if(r.sh){out.push(h("p",{},`Conectado como ${r.who} · permissão: ${r.perm==="RW"?"leitura e gravação":"somente leitura"}`),r.sh.files.length?table(["Arquivo",""],r.sh.files.map((f,i)=>["📄 "+f,h("button",{onclick:()=>{if(r.perm!=="RW")return toast("Você não tem permissão para excluir.");r.sh.files.splice(i,1);save();go_()}},"Excluir")])):h("p",{},"Pasta vazia."),
+    field("Novo arquivo",inp(v,"file")),h("button",{onclick:()=>{if(r.perm!=="RW")return toast("Acesso negado: você precisa de permissão para gravar.");if(!v.file.trim())return;r.sh.files.push(v.file.trim());v.file="";save();go_()}},"Salvar na pasta"))}
+  box.replaceChildren(...out)};
+ go_();return box}
+/* ----- Gerenciador do Servidor / painel do NAS ----- */
+function serverApp(srv){const w=winState(srv),nas=T(srv).os==="nas",box=h("div",{class:"page"});let tab="Painel";
+ const paint=()=>{const c=ipcfg(srv),fixed=srv.net&&srv.net.dhcp===false,msg=h("p",{class:"err"}),say=e=>msg.textContent=e,done=()=>{save();paint()};
+  const tabs=nas?["Painel","Pastas compartilhadas","Usuários","Domínio"]:["Painel","Funções","Usuários e grupos","Pastas compartilhadas","Diretiva de grupo"];
+  const dc=w.ad?srv:dcList().find(x=>x.win.ad.domain===w.joined),userdb=w.ad?w:nas&&!w.joined?w:null,groups=["Todos",...(dc?["Usuários do domínio"]:[]),...new Set(Object.values((dc?dc.win:w).users).flatMap(u=>u.groups||[]))];
+  let body=[];
+  if(tab==="Painel")body=[table(["Item","Valor"],[["Nome",srvName(srv)],["Endereço IP",c.down?"sem rede":c.ip+(fixed?" (fixo)":" (automático)")],["DNS",c.dns||"-"],["Domínio",w.ad?w.ad.domain+" (controlador)":w.joined||"WORKGROUP"],["Função DNS",nas?"-":w.dns?"instalada":"não instalada"]]),!fixed?h("div",{class:"note"},"Servidor precisa de IP fixo: use Conexões de rede na área de trabalho."):null];
+  if(tab==="Funções"){const v={dom:"",pwd:""};body=[h("p",{},"Servidor DNS: ",w.dns?h("b",{class:"ok"},"instalado"):h("button",{onclick:()=>{if(!fixed)return say("Configure um IP fixo antes.");w.dns=true;done()}},"Instalar função DNS")),h("h3",{},"Active Directory (AD DS)"),
+    w.ad?h("p",{class:"ok"},`Controlador do domínio ${w.ad.domain}.`):h("div",{},field("Nome do domínio raiz",inp(v,"dom")),field("Senha do Administrador",inp(v,"pwd","password")),h("button",{class:"p",onclick:()=>{const d=v.dom.trim().toLowerCase();if(!fixed)return say("A promoção exige IP fixo.");if(!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))return say("Use um nome como empresa.local.");if(!complex(v.pwd))return say("A senha não atende à complexidade: 8 caracteres e 3 tipos (maiúscula, minúscula, número, símbolo).");if(dcList().some(x=>x.win.ad.domain===d))return say("Já existe um domínio com esse nome na rede.");
+      w.ad={domain:d,pwd:v.pwd};w.dns=true;w.users.administrador={pwd:v.pwd,groups:["Admins do domínio"]};srv.net.dns=c.ip;done();toast("Servidor promovido a controlador de domínio e reiniciado.")}},"Promover a controlador de domínio")),msg]}
+  if(tab==="Usuários e grupos"||tab==="Usuários"){const v={u:"",p:"",g:""};
+    if(!userdb)body=[h("p",{},nas?"Este NAS usa os usuários do domínio "+w.joined+". Crie-os no controlador de domínio.":"Instale o Active Directory para criar usuários do domínio.")];
+    else body=[table(["Usuário","Grupos","Situação",""],Object.entries(w.users).map(([n,u])=>[n,(u.groups||[]).join(", ")||"-",u.off?"Desabilitado":"Ativo",n==="administrador"?"":h("span",{},h("button",{onclick:()=>{u.off=!u.off;done()}},u.off?"Habilitar":"Desabilitar"),h("button",{onclick:()=>{delete w.users[n];done()}},"Excluir"))])),
+      h("h3",{},"Novo usuário"),field("Logon (ex.: maria)",inp(v,"u")),field("Senha",inp(v,"p","password")),field("Grupo (ex.: Financeiro)",inp(v,"g")),h("button",{class:"p",onclick:()=>{const n=v.u.trim().toLowerCase();if(!/^[a-z0-9._-]+$/.test(n))return say("Logon sem espaços nem acentos.");if(w.users[n])return say("Esse usuário já existe.");if(w.ad?!complex(v.p):v.p.length<6)return say(w.ad?"Senha fraca para a política do domínio (8 caracteres, 3 tipos).":"Senha com 6 caracteres ou mais.");w.users[n]={pwd:v.p,groups:v.g.trim()?[v.g.trim()]:[]};done()}},"Criar"),msg]}
+  if(tab==="Pastas compartilhadas"){const v={name:"",group:groups[0],perm:"RW"};body=[...Object.entries(w.shares).map(([n,s])=>h("div",{class:"card",style:"margin:8px 0"},h("b",{},`\\\\${srvName(srv)}\\${n}`),h("div",{},Object.entries(s.perm).map(([g,p])=>h("span",{},`${g}: ${p==="RW"?"leitura e gravação":"leitura"} `,h("button",{title:"Remover permissão",onclick:()=>{delete s.perm[g];done()}},"✕"),"  "))),h("small",{},s.files.length+" arquivo(s) "),h("button",{onclick:()=>{delete w.shares[n];done()}},"Parar de compartilhar"))),
+    h("h3",{},"Compartilhar pasta ou dar permissão"),field("Nome da pasta",inp(v,"name")),field("Grupo",sel(v,"group",groups)),field("Permissão",sel(v,"perm",[["RW","Leitura e gravação"],["R","Somente leitura"]])),h("button",{class:"p",onclick:()=>{const n=v.name.trim();if(!n||/[\\\/:*?"<>|]/.test(n))return say("Nome de pasta inválido.");(w.shares[n]=w.shares[n]||{perm:{},files:[]}).perm[v.group]=v.perm;done()}},"Salvar"),msg]}
+  if(tab==="Diretiva de grupo"){const v={group:groups.at(-1),letter:"Z:",path:`\\\\${srvName(srv)}\\`};body=w.ad?[h("p",{},"GPO: mapear unidade de rede no logon."),table(["Grupo","Unidade","Caminho",""],w.gpo.map((g,i)=>[g.group,g.letter,g.path,h("button",{onclick:()=>{w.gpo.splice(i,1);done()}},"Excluir")])),field("Para o grupo",sel(v,"group",groups)),field("Letra",sel(v,"letter",["Z:","Y:","X:","S:","P:"])),field("Pasta",inp(v,"path")),h("button",{class:"p",onclick:()=>{if(!/^\\\\[^\\]+\\[^\\]+$/.test(v.path))return say("Informe o caminho completo, como \\\\SERVIDOR\\Pasta.");w.gpo.push({group:v.group,letter:v.letter,path:v.path});done()}},"Criar GPO"),msg]:[h("p",{},"Instale o Active Directory primeiro.")]}
+  if(tab==="Domínio"){const v={dom:"",u:"",p:""};body=w.joined?[h("p",{class:"ok"},"NAS ingressado em "+w.joined),h("button",{onclick:()=>{w.joined="";done()}},"Sair do domínio")]:[field("Domínio",inp(v,"dom")),field("Administrador",inp(v,"u")),field("Senha",inp(v,"p","password")),h("button",{class:"p",onclick:()=>{const tmp={...srv};const dc_=dcFor(srv,v.dom.trim());if(!dc_)return say("Controlador não encontrado: o DNS do NAS precisa ser o IP do servidor de domínio.");if(!/^administrador$/i.test(v.u)||v.p!==dc_.win.ad.pwd)return say("Credenciais incorretas.");w.joined=dc_.win.ad.domain;done()}},"Ingressar no domínio"),msg]}
+  box.replaceChildren(h("h2",{},nas?T(srv).brand+" · painel do NAS":"Gerenciador do Servidor"),h("div",{class:"row"},tabs.map(t=>h("button",{class:t===tab?"on":"",onclick:()=>{tab=t;paint()}},t))),...body.filter(Boolean))};
+ paint();return box}
+/* comandos de domínio no prompt */
+function domainCmd(pc,c,args){const a=args.map(x=>x.toLowerCase()),dom=domainOf(pc);
+ if(c==="whoami")return sessionUser(pc);
+ if(c==="gpupdate"){if(!pc.joined)return"Este computador não faz parte de um domínio.";return applyGpo(pc)?"Atualizando diretiva...\n\nA Atualização de Diretiva do Computador foi concluída com êxito.":"A diretiva não pôde ser atualizada: entre com uma conta do domínio e confira o acesso ao controlador."}
+ if(c==="net"&&(a[0]==="user"||a[0]==="group")&&a.includes("/domain")){const dc=dom&&(pc.win?.ad?pc:dcFor(pc,dom));if(!dc)return"Erro do sistema 1355.\n\nO domínio especificado não existe ou não pôde ser contatado.";
+  if(a[0]==="group")return`Contas de grupo para \\\\${srvName(dc)}\n-------------------------------------------\n${["Admins do domínio","Usuários do domínio",...new Set(Object.values(dc.win.users).flatMap(u=>u.groups||[]))].filter((x,i,l)=>l.indexOf(x)===i).map(x=>"*"+x).join("\n")}\nO comando foi concluído com êxito.`;
+  const u=args[1]&&args[1][0]!=="/"?args[1].toLowerCase():"";if(u){const x=dc.win.users[u];return x?`Nome de usuário        ${u}\nConta ativa            ${x.off?"Não":"Sim"}\nAssociações de grupo   *${["Usuários do domínio",...(x.groups||[])].join(" *")}\nO comando foi concluído com êxito.`:"O nome de usuário não foi encontrado."}
+  return`Contas de usuário para \\\\${srvName(dc)}\n-------------------------------------------\n${Object.keys(dc.win.users).join("\n")}\nO comando foi concluído com êxito.`}
+ if(c==="net"&&a[0]==="use"){const path=args.find(x=>x.startsWith("\\\\")),letter=args.find(x=>/^[a-z]:$/i.test(x));
+  if(!path)return(pc.drives||[]).length?"Status       Local     Remoto\n-------------------------------------\n"+pc.drives.map(x=>`OK           ${x.letter}        ${x.path}`).join("\n"):"Não há entradas na lista.";
+  const u=args.find(x=>x.startsWith("/user:")),pw=args.find((x,i)=>i>0&&x!==path&&x!==letter&&!x.startsWith("/")&&!/^use$/i.test(x));const r=openShare(pc,path,u?{u:u.slice(6),p:pw||""}:null);
+  if(r.err&&!r.need)return"Erro de sistema.\n\n"+r.err;if(r.need)return`Erro de sistema 86.\n\nInforme as credenciais: net use ${letter||"Z:"} ${path} SENHA /user:NOME`;
+  if(letter){pc.drives=(pc.drives||[]).filter(x=>x.letter!==letter.toUpperCase());pc.drives.push({letter:letter.toUpperCase(),path});save()}return"O comando foi concluído com êxito."}
+ return null}
+/* portas: repetir o comando em um intervalo (interface range) */
+function iosRange(d,line){const c=d.cons=d.cons||{mode:">"},t=line.trim().replace(/\s+/g," ").toLowerCase(),m=/^int(?:erface)? range (.+?)(\d+) ?- ?(\d+)$/.exec(t);
+ if(m&&(c.mode==="(config)#"||c.mode==="(config-if)#")){const ports=[];for(let i=+m[2];i<=+m[3]&&i<=+m[2]+60;i++){const p=iosPort(d,m[1]+i);if(!p)return"% Invalid input detected.";ports.push(p)}if(!ports.length)return"% Invalid input detected.";c.mode="(config-if)#";c.ports=ports;c.port=ports[0];c.svi=false;return""}
+ if(c.ports&&c.mode==="(config-if)#"&&/^(switchport|no shut|shut)/.test(t)){let r="";for(const p of c.ports){c.port=p;r=iosRun(d,line,true)||r}return r}
+ if(/^(exit|end|int)/.test(t))delete c.ports;return null}
+
 function lanBase(o,ifc,ip,from,to){o.addr.push({address:ip+"/24",iface:ifc});o.pools.push({name:"lan",ranges:from+"-"+to});o.dhcpd.push({iface:ifc,pool:"lan"});o.nets.push({address:ip.replace(/\d+$/,"0")+"/24",gateway:ip,"dns-server":"8.8.8.8"})}
 function factory(d){const os=T(d).os,o=d.ros=newRos();
- if(os==="forti"){o.bridges=["lan"];o.bports=["lan1","lan2","lan3"].map(p=>({bridge:"lan",iface:p}));lanBase(o,"lan","192.168.1.99","192.168.1.110","192.168.1.210");o.dhcpc=[{iface:"wan"}];o.deny=true;
+ if(os==="forti"){o.bridges=["lan"];o.bports=T(d).ports.filter(p=>p!=="wan").map(p=>({bridge:"lan",iface:p}));lanBase(o,"lan","192.168.1.99","192.168.1.110","192.168.1.210");o.dhcpc=[{iface:"wan"}];o.deny=true;
   d.fg={pwd:"",addr:{all:"0.0.0.0/0"},pol:[{id:1,name:"lan-to-wan",src:"lan",dst:"wan",from:"all",to:"all",action:"accept",nat:true}]};fgApply(d)}
  if(os==="pf"){lanBase(o,"LAN","192.168.1.1","192.168.1.100","192.168.1.199");o.dhcpc=[{iface:"WAN"}];o.deny=true;d.pf={pwd:"pfsense",dirty:false,rules:{LAN:[{action:"pass",proto:"any",src:"LAN net",dst:"any",port:"",desc:"Default allow LAN to any rule"}],WAN:[]}};pfApply(d)}
+ if(os==="ng")ngFactory(d);
+ if(os==="pf"&&T(d).defpwd)d.pf.pwd=T(d).defpwd;
  if(os==="ios"){o.down=["Gi0/0/0","Gi0/0/1"];d.ios={host:"Router",pools:{},excl:[],acl:{},grp:{},nat:{},over:null}}}
-function fgApply(d){const f=d.fg,o=d.ros;o.filter=f.pol.map(p=>({chain:"forward",action:p.action==="accept"?"accept":"drop","in-interface":p.src,"out-interface":p.dst,"src-address":f.addr[p.from],"dst-address":f.addr[p.to]}));
+function fgApply(d){const f=d.fg,o=d.ros;o.filter=f.pol.map(p=>({chain:"forward",action:p.action==="accept"?"accept":"drop","in-interface":p.src,"out-interface":p.dst,"src-address":fwAddr(f.addr[p.from]),"dst-address":fwAddr(f.addr[p.to])}));
  o.nat=f.pol.filter(p=>p.action==="accept"&&p.nat).map(p=>({chain:"srcnat",action:"masquerade","out-interface":p.dst}))}
 function pfApply(d){const o=d.ros,a=o.addr.find(a=>a.iface==="LAN"),net=a?a.address.replace(/\d+\/24$/,"0/24"):"";o.filter=[];
  for(const i of["LAN","WAN"])for(const r of d.pf.rules[i])o.filter.push({chain:"forward",action:r.action==="pass"?"accept":"drop","in-interface":i,protocol:r.proto==="any"?undefined:r.proto,"src-address":r.src==="LAN net"?net:r.src==="any"?undefined:r.src,"dst-address":r.dst==="LAN net"?net:r.dst==="any"?undefined:r.dst,"dst-port":r.port||undefined});
@@ -1275,7 +1474,7 @@ const dot=b=>maskOf(+b),bits=m=>ipn(m)===null?null:(ipn(m)>>>0).toString(2).repl
 const pingFrom=(d,ip)=>ifaces(d).some(i=>i.ip===ip||(inNet(i.ip,ip,i.mask)&&findIp(d,i.ifc,ip)))||(isPublic(ip)&&!!mkWan(d));
 /* ----- FortiOS ----- */
 let fgx={path:"",key:null};
-const fgPrompt=()=>"FGT40F "+(fgx.path?`(${fgx.key!==null?fgx.key:fgx.path.split(" ").pop()}) `:"")+"# ";
+const fgPrompt=()=>(cur&&cur.ros&&T(cur).os==="forti"?T(cur).name.replace("FortiGate ","FGT"):"FGT40F")+" "+(fgx.path?`(${fgx.key!==null?fgx.key:fgx.path.split(" ").pop()}) `:"")+"# ";
 function fgRun(d,line){const f=d.fg,o=d.ros,a=(line.trim().match(/"[^"]*"|\S+/g)||[]).map(x=>x.replace(/^"|"$/g,"")),t=a.join(" ");if(!t)return"";const bad="Unknown action 0 / command parse error: "+a[0];
  if(t==="?")return"config system interface | config system dhcp server | config firewall address | config firewall policy | config router static\nedit, set, next, end, delete, show | get system interface | execute ping IP";
  if(a[0]==="execute"&&a[1]==="ping")return pingFrom(d,a[2])?`64 bytes from ${a[2]}: ttl=64\n4 packets transmitted, 4 received, 0% packet loss`:"4 packets transmitted, 0 received, 100% packet loss";
@@ -1346,20 +1545,20 @@ const table=(head,rows)=>h("table",{},h("tr",{},head.map(x=>h("th",{},x))),rows.
 function ifForm(d,ifc,msg){const o=d.ros,a=o.addr.find(a=>a.iface===ifc),v={mode:o.dhcpc.some(x=>x.iface===ifc)?"DHCP":"Manual",ip:a?a.address:""};
  return h("div",{},h("h3",{},ifc),field("Modo",sel(v,"mode",["Manual","DHCP"])),field("IP/máscara (ex.: 192.168.10.1/24)",inp(v,"ip")),h("button",{class:"p",onclick:()=>{const[ip,b]=v.ip.split("/");if(v.mode==="Manual"&&(ipn(ip)===null||!(+b>0&&+b<33)))return msg.textContent="Endereço inválido.";o.addr=o.addr.filter(a=>a.iface!==ifc);o.dhcpc=o.dhcpc.filter(x=>x.iface!==ifc);
    if(v.mode==="DHCP")o.dhcpc.push({iface:ifc});else{o.addr.push({address:v.ip,iface:ifc});if(o.dhcpd.some(x=>x.iface===ifc)){const base=ip.replace(/\d+$/,"");o.pools[0].ranges=base+"100-"+base+"199";o.nets=[{address:base+"0/24",gateway:ip,"dns-server":"8.8.8.8"}]}}if(d.pf)pfApply(d);learned={};save();board();msg.textContent="Salvo. Se mudou o IP da LAN, renove o IP do computador e acesse o endereço novo."}},"OK"))}
-function fgWeb(d,page="Dashboard"){const f=d.fg;if(!d.auth)return loginBox("FortiGate 40F","Username",(n,p)=>{if(n!=="admin"||p!==f.pwd)return false;d.auth=true;fgWeb(d,page);return true});
+function fgWeb(d,page="Dashboard"){const f=d.fg;if(!d.auth)return loginBox(T(d).name,"Username",(n,p)=>{if(n!=="admin"||p!==f.pwd)return false;d.auth=true;fgWeb(d,page);return true});
  if(!f.pwd){let a="",b="";const m=h("p",{class:"err"});return $("win").replaceChildren(h("div",{class:"center"},h("h2",{},"Change Password"),h("p",{},"É obrigatório criar uma senha no primeiro acesso."),field("New Password",h("input",{type:"password",oninput:e=>a=e.target.value})),field("Confirm Password",h("input",{type:"password",oninput:e=>b=e.target.value})),m,h("button",{class:"p",onclick:()=>{if(a.length<8||a!==b)return m.textContent="Mínimo de 8 caracteres e as duas iguais.";f.pwd=a;save();fgWeb(d,page)}},"OK")))}
  const msg=h("p",{class:"ok"}),go_=p=>()=>fgWeb(d,p);let body;
- if(page==="Dashboard")body=[h("p",{},"Hostname: FGT40F · FortiOS (simulado)"),h("p",{},"WAN: "+(mkWan(d)?"conectada":"sem conexão"))];
+ if(page==="Dashboard")body=[h("p",{},`Hostname: ${T(d).name} · FortiOS (simulado)`),h("p",{},"WAN: "+(mkWan(d)?"conectada":"sem conexão"))];
  if(page==="Network > Interfaces")body=[ifForm(d,"wan",msg),ifForm(d,"lan",msg),msg];
  if(page==="Network > Static Routes"){const v={gw:(d.ros.routes[0]||{}).gateway||""};body=[field("Gateway (saída 0.0.0.0/0 pela wan)",inp(v,"gw")),h("button",{class:"p",onclick:()=>{d.ros.routes=ipn(v.gw)===null?[]:[{gateway:v.gw,"dst-address":"0.0.0.0/0"}];save();msg.textContent="Salvo."}},"OK"),msg]}
  if(page==="Policy & Objects > Addresses"){const v={name:"",sub:""};body=[table(["Name","Subnet"],Object.entries(f.addr)),h("h3",{},"Create New"),field("Name",inp(v,"name")),field("IP/máscara",inp(v,"sub")),h("button",{class:"p",onclick:()=>{const[ip,b]=v.sub.split("/");if(!v.name||ipn(ip)===null||!(+b>=0&&+b<=32)||b===undefined)return msg.textContent="Preencha nome e IP/máscara.";f.addr[v.name]=v.sub;save();fgWeb(d,page)}},"OK"),msg]}
  if(page==="Policy & Objects > Firewall Policy"){const v={name:"",src:"lan",dst:"wan",from:"all",to:"all",action:"deny",nat:false};
   body=[table(["ID","Name","From","To","Source","Destination","Action","NAT",""],f.pol.map((p,i)=>[p.id,p.name,p.src,p.dst,p.from,p.to,p.action.toUpperCase(),p.nat?"On":"Off",h("span",{},h("button",{title:"Subir",onclick:()=>{if(i){f.pol.splice(i-1,0,...f.pol.splice(i,1));fgApply(d);save();fgWeb(d,page)}}},"↑"),h("button",{onclick:()=>{f.pol.splice(i,1);fgApply(d);save();fgWeb(d,page)}},"Delete"))])),h("p",{},h("small",{},"Lidas de cima para baixo. O que não casar com nenhuma é negado (Implicit Deny).")),
    h("h3",{},"Create New"),field("Name",inp(v,"name")),field("Incoming Interface",sel(v,"src",["lan","wan"])),field("Outgoing Interface",sel(v,"dst",["wan","lan"])),field("Source",sel(v,"from",Object.keys(f.addr))),field("Destination",sel(v,"to",Object.keys(f.addr))),field("Action",sel(v,"action",["deny","accept"])),chk(v,"nat","NAT"),h("button",{class:"p",onclick:()=>{if(!v.name)return msg.textContent="Dê um nome à política.";f.pol.push({...v,id:Math.max(0,...f.pol.map(p=>p.id))+1});fgApply(d);save();fgWeb(d,page)}},"OK"),msg]}
- shell(d,"FortiGate 40F (simulado)",["Dashboard","Network > Interfaces","Network > Static Routes","Policy & Objects > Addresses","Policy & Objects > Firewall Policy"].map(p=>[p,go_(p)]),page,body,()=>{d.auth=false;fgWeb(d)})}
-function pfWeb(d,page="Status > Dashboard",tab="LAN"){const f=d.pf;if(!d.auth)return loginBox("pfSense","Username",(n,p)=>{if(n!=="admin"||p!==f.pwd)return false;d.auth=true;pfWeb(d,page,tab);return true});
+ shell(d,T(d).name+" (simulado)",["Dashboard","Network > Interfaces","Network > Static Routes","Policy & Objects > Addresses","Policy & Objects > Firewall Policy"].map(p=>[p,go_(p)]),page,body,()=>{d.auth=false;fgWeb(d)})}
+function pfWeb(d,page="Status > Dashboard",tab="LAN"){const f=d.pf;if(!d.auth)return loginBox(T(d).ui||"pfSense","Username",(n,p)=>{if(n!==(T(d).user||"admin")||p!==f.pwd)return false;d.auth=true;pfWeb(d,page,tab);return true});
  const msg=h("p",{class:"ok"}),go_=(p,t)=>()=>pfWeb(d,p,t);let body;const dirty=()=>{f.dirty=true;save();pfWeb(d,page,tab)};
- if(page==="Status > Dashboard")body=[h("p",{},"System: Netgate 1100 (simulado)"),f.pwd==="pfsense"?h("p",{class:"err"},"Aviso: a senha do admin ainda é a padrão. Troque em System > User Manager."):null,h("p",{},"WAN: "+(mkWan(d)?"up":"sem conexão"))].filter(Boolean);
+ if(page==="Status > Dashboard")body=[h("p",{},`System: ${T(d).name} (simulado)`),f.pwd===(T(d).defpwd||"pfsense")?h("p",{class:"err"},"Aviso: a senha do admin ainda é a padrão. Troque em System > User Manager."):null,h("p",{},"WAN: "+(mkWan(d)?"up":"sem conexão"))].filter(Boolean);
  if(page==="Interfaces")body=[ifForm(d,"WAN",msg),ifForm(d,"LAN",msg),msg];
  if(page==="Services > DHCP Server"){const[a,b]=(d.ros.pools[0]?.ranges||"-").split("-"),v={a,b,on:!!d.ros.dhcpd.length};body=[chk(v,"on","Enable DHCP server on LAN"),field("Range From",inp(v,"a")),field("Range To",inp(v,"b")),h("button",{class:"p",onclick:()=>{if(ipn(v.a)===null||ipn(v.b)===null)return msg.textContent="Faixa inválida.";d.ros.pools=[{name:"lan",ranges:v.a+"-"+v.b}];d.ros.dhcpd=v.on?[{iface:"LAN",pool:"lan"}]:[];save();board();msg.textContent="Salvo."}},"Save"),msg]}
  if(page==="System > User Manager"){const v={a:"",b:""};body=[field("Nova senha do admin",inp(v,"a","password")),field("Confirme",inp(v,"b","password")),h("button",{class:"p",onclick:()=>{if(v.a.length<8||v.a!==v.b)return msg.textContent="Mínimo de 8 caracteres e iguais.";f.pwd=v.a;save();msg.textContent="Senha alterada."}},"Save"),msg]}
@@ -1368,7 +1567,7 @@ function pfWeb(d,page="Status > Dashboard",tab="LAN"){const f=d.pf;if(!d.auth)re
    table(["Action","Protocol","Source","Destination","Port","Description",""],[...(tab==="LAN"?[["pass","*","*","LAN Address","443, 80","Anti-Lockout Rule",""]]:[]),...list.map((r,i)=>[r.action,r.proto,r.src,r.dst,r.port||"*",r.desc,h("span",{},h("button",{title:"Subir",onclick:()=>{if(i){list.splice(i-1,0,...list.splice(i,1));dirty()}}},"↑"),h("button",{onclick:()=>{list.splice(i,1);dirty()}},"Delete"))])]),
    h("h3",{},"Add (entra no topo)"),field("Action",sel(v,"action",["block","reject","pass"])),field("Protocol",sel(v,"proto",["any","tcp","udp","icmp"])),field("Source (LAN net, any ou IP/máscara)",inp(v,"src")),field("Destination (any ou IP/máscara)",inp(v,"dst")),field("Destination port",inp(v,"port")),field("Description",inp(v,"desc")),
    h("button",{class:"p",onclick:()=>{const ok=x=>x==="any"||x==="LAN net"||(ipn(x.split("/")[0])!==null);if(!v.dst)v.dst="any";if(!ok(v.src)||!ok(v.dst))return msg.textContent="Origem ou destino inválido.";const f_=x=>ipn(x)!==null?x+"/32":x;list.unshift({...v,src:f_(v.src),dst:f_(v.dst)});dirty()}},"Save"),msg].filter(Boolean)}
- shell(d,"pfSense (simulado)",["Status > Dashboard","Interfaces","Services > DHCP Server","Firewall > Rules","System > User Manager"].map(p=>[p,go_(p,"LAN")]),page,body,()=>{d.auth=false;pfWeb(d)})}
+ shell(d,(T(d).ui||"pfSense")+" (simulado)",["Status > Dashboard","Interfaces","Services > DHCP Server","Firewall > Rules","System > User Manager"].map(p=>[p,go_(p,"LAN")]),page,body,()=>{d.auth=false;pfWeb(d)})}
 /* ----- controlador Omada ----- */
 const omadaAPs=c=>reach(c,"nic").ends.map(e=>e.d).filter((d,i,a)=>d.type==="ap"&&T(d).brand==="TP-Link Omada"&&a.indexOf(d)===i);
 function omadaWeb(c,page="Devices"){const u=c.om=c.om||{user:"",pwd:"",name:"",ssid:"",key:""};
@@ -1394,8 +1593,9 @@ function ibWeb(x,tab="Status"){const s=x.s,redraw=t=>ibWeb(x,t||tab),done=()=>{l
  if(tab==="LAN"){const v={lan:s.lan,d1:s.d1,d2:s.d2,dhcp:s.dhcp};body=[field("Endereço IP",inp(v,"lan")),chk(v,"dhcp","Servidor DHCP"),field("Início da faixa",inp(v,"d1")),field("Fim da faixa",inp(v,"d2")),h("button",{class:"p",onclick:()=>{if([v.lan,v.d1,v.d2].some(i=>ipn(i)===null)||!inNet(v.lan,v.d1,s.mask)||!inNet(v.lan,v.d2,s.mask))return msg.textContent="A faixa precisa estar na mesma rede do IP.";Object.assign(s,v);done();msg.textContent="Salvo. Acesse o endereço novo."}},"Salvar"),msg]}
  shell(x,"INTELBRAS (simulado)",["Status","Wi-Fi","Internet","LAN"].map(t=>[t,()=>redraw(t)]),tab,body,()=>{x.auth=false;redraw("Status")})}
 function newBox(d){const os=T(d).os,out=[];
- if(os==="forti")out.push(h("p",{},"De fábrica: LAN 192.168.1.99, usuário admin sem senha. Acesse https://192.168.1.99 pelo computador ou use o console."),cli(d,fgRun,fgPrompt,"FortiGate 40F (simulado). Digite ? para os comandos."));
- if(os==="pf")out.push(h("p",{},"De fábrica: https://192.168.1.1, usuário admin, senha pfsense. Configuração pela web."));
+ if(os==="forti")out.push(h("p",{},"De fábrica: LAN 192.168.1.99, usuário admin sem senha. Acesse https://192.168.1.99 pelo computador ou use o console."),cli(d,fgRun,fgPrompt,T(d).name+" (simulado). Digite ? para os comandos."));
+ if(os==="ng"){const g=ngOf(d);out.push(h("p",{},`De fábrica: https://${g.ip}${g.port===443?"":":"+g.port}, usuário ${g.user}, senha ${g.pwd}. Configuração pela web.`))}
+ if(os==="pf")out.push(h("p",{},`De fábrica: https://192.168.1.1, usuário ${T(d).user||"admin"}, senha ${T(d).defpwd||"pfsense"}. Configuração pela web.`));
  if(os==="ios"){rx={mode:"user",sub:""};out.push(h("p",{},"Sem interface web. Configure pelo console (as portas vêm desligadas: use no shutdown)."),cli(d,rxRun,()=>rxPrompt(d),"Cisco IOS (simulado). Comece com enable. Digite ? para os comandos."))}
  return h("div",{},out)}
 document.head.append(h("style",{},".wrap2{display:flex;flex-wrap:wrap}.wrap2>.side{display:flex;flex-direction:column;min-width:150px;max-width:190px;background:#eef1f4;padding:4px;gap:2px}.wrap2>.side button{text-align:left}.wrap2>.page{flex:1;min-width:220px;overflow:auto}.wrap2 table td,.wrap2 table th{border-bottom:1px solid #ddd;padding:3px 6px;text-align:left}.cli .term{background:#111;color:#d6f5d6;height:180px;overflow:auto;padding:8px;white-space:pre-wrap;margin:0}.cli .row{display:flex;gap:6px;align-items:center;background:#111;color:#d6f5d6;font-family:monospace;padding:4px 8px}.cli input{flex:1;background:transparent;color:inherit;border:0;font-family:monospace;outline:1px solid #385}"));
@@ -1404,12 +1604,12 @@ let holding=false;
 addEventListener("pointerdown",()=>holding=true,true);
 addEventListener("pointerup",()=>{holding=false;setTimeout(roomy,0)},true);
 addEventListener("pointercancel",()=>holding=false,true);
-function sizeWorld(){const b=$("board"),xs=P.devs.map(d=>d.x+130).concat(P.walls.flatMap(w=>[w.x1,w.x2])),ys=P.devs.map(d=>d.y+120).concat(P.walls.flatMap(w=>[w.y1,w.y2]));
+function sizeWorld(){const b=$("board"),xs=P.devs.map(d=>d.x+130).concat(P.walls.flatMap(w=>[w.x1,w.x2]),(P.plan||[]).map(o=>o.x+Math.abs(o.w))),ys=P.devs.map(d=>d.y+120).concat(P.walls.flatMap(w=>[w.y1,w.y2]),(P.plan||[]).map(o=>o.y+Math.abs(o.h)));
  W=Math.round(Math.max(2400,...xs.map(x=>x+1500),(b.scrollLeft+b.clientWidth)/Z+800));H=Math.round(Math.max(1600,...ys.map(y=>y+1200),(b.scrollTop+b.clientHeight)/Z+600));
  const i=$("inner");i.style.width=W+"px";i.style.height=H+"px";i.style.marginRight=W*(Z-1)+"px";i.style.marginBottom=H*(Z-1)+"px"}
-function shiftWorld(dx,dy){if(!dx&&!dy)return;const b=$("board"),x=b.scrollLeft+dx*Z,y=b.scrollTop+dy*Z;for(const d of P.devs){d.x+=dx;d.y+=dy}for(const w of P.walls){w.x1+=dx;w.x2+=dx;w.y1+=dy;w.y2+=dy}sizeWorld();_boardI();b.scrollLeft=x;b.scrollTop=y;save()}
+function shiftWorld(dx,dy){if(!dx&&!dy)return;const b=$("board"),x=b.scrollLeft+dx*Z,y=b.scrollTop+dy*Z;for(const d of P.devs){d.x+=dx;d.y+=dy}for(const w of P.walls){w.x1+=dx;w.x2+=dx;w.y1+=dy;w.y2+=dy}for(const o of P.plan||[]){o.x+=dx;o.y+=dy}sizeWorld();_boardI();drawPlan();b.scrollLeft=x;b.scrollTop=y;save()}
 /* sempre sobra quadro para a esquerda e para cima */
-function roomy(){if(holding||$("modal").style.display==="flex"){sizeWorld();return}const b=$("board"),xs=P.devs.map(d=>d.x).concat(P.walls.flatMap(w=>[w.x1,w.x2])),ys=P.devs.map(d=>d.y).concat(P.walls.flatMap(w=>[w.y1,w.y2]));
+function roomy(){if(holding||$("modal").style.display==="flex"){sizeWorld();return}const b=$("board"),xs=P.devs.map(d=>d.x).concat(P.walls.flatMap(w=>[w.x1,w.x2]),(P.plan||[]).map(o=>o.x)),ys=P.devs.map(d=>d.y).concat(P.walls.flatMap(w=>[w.y1,w.y2]),(P.plan||[]).map(o=>o.y));
  const need=(min,scroll)=>(min<300||scroll<60)?1000+Math.max(0,Math.ceil(-min/100)*100):0;
  const dx=need(Math.min(1e9,...xs),b.scrollLeft),dy=need(Math.min(1e9,...ys),b.scrollTop);if(dx||dy)shiftWorld(dx,dy);else sizeWorld()}
 const _boardI=board;board=()=>{_boardI();sizeWorld()};
@@ -1484,7 +1684,7 @@ function scene(){let n=0;const devs=[],links=[],walls=[];return{devs,links,walls
  load(){P={devs,links,walls,n};learned={};queue=[];step=null;pending=null;seen=null;paused=false;if($("log")){$("log").hidden=true;$("logl").replaceChildren();$("lp").textContent="⏸ Pausar"}save()}}}
 const fixed=(ip,gw="192.168.0.1",dns=gw)=>d=>d.net={dhcp:false,ip,mask:"255.255.255.0",gw,dns};
 const home=(s,x=60,y=60,pwd=true)=>{const c=s.d("cloud",x,y),i=s.d("isp",x+200,y),r=s.d("c6",x+420,y,"Roteador",d=>{d.s.quick=true;d.s.pwd="admin123"});s.l(c,"1",i,"Fibra");s.l(i,"ONT",r,"WAN");return r};
-const net8=d=>connected(d)&&ping(d,"8.8.8.8"),all=t=>P.devs.filter(d=>d.type===t),byName=n=>P.devs.find(d=>d.name===n),ok2=(a,b)=>{const x=byName(a),y=byName(b);if(!x||!y)return false;const ip=ipcfg(y).ip;return !!ip&&ping(x,ip)};
+const net8=d=>connected(d)&&ping(d,"8.8.8.8"),all=t=>P.devs.filter(d=>d.type===t),byName=n=>P.devs.find(d=>(d.orig||d.name)===n),ok2=(a,b)=>{const x=byName(a),y=byName(b);if(!x||!y)return false;const ip=ipcfg(y).ip;return !!ip&&ping(x,ip)};
 const JOBS=[
 {id:"zero",t:"Montar o escritório do zero",lvl:"Médio",
  msg:"Alugamos a sala nova e só tem a fibra do provedor. Preciso de um roteador, 3 computadores com internet, a impressora com o IP 192.168.0.50 funcionando em pelo menos um PC, e um notebook no Wi-Fi com senha.",
@@ -1496,7 +1696,7 @@ const JOBS=[
 {id:"vlan",t:"Separar Financeiro e Vendas",lvl:"Médio",
  msg:"Preciso que você separe essas VLANs: o pessoal de Vendas não pode enxergar os computadores do Financeiro. Cada setor continua falando entre si. O switch está em 192.168.0.2 (admin / admin), acesse pelo PC do TI.",
  setup(s){const sw=s.d("sg",330,230,"Switch",d=>d.sg.ip="192.168.0.2");[["Financeiro 1","11"],["Financeiro 2","12"],["Vendas 1","21"],["Vendas 2","22"],["PC do TI","99"]].forEach(([n,ip],i)=>{const p=s.d("pc",60+i*180,60,n,fixed("192.168.0."+ip,""));s.l(p,"Ethernet",sw,String(i===4?8:i+1))})},
- goals:[["Financeiro 1 fala com Financeiro 2",()=>ok2("Financeiro 1","Financeiro 2")],["Vendas 1 fala com Vendas 2",()=>ok2("Vendas 1","Vendas 2")],["Vendas NÃO alcança o Financeiro",()=>!!byName("Vendas 1")&&!!byName("Financeiro 1")&&!ok2("Vendas 1","Financeiro 1")&&!ok2("Vendas 2","Financeiro 2")],
+ goals:[["Financeiro 1 fala com Financeiro 2",()=>ok2("Financeiro 1","Financeiro 2")],["Vendas 1 fala com Vendas 2",()=>ok2("Vendas 1","Vendas 2")],["Vendas NÃO alcança o Financeiro, com os IPs originais",()=>[["Financeiro 1","11"],["Financeiro 2","12"],["Vendas 1","21"],["Vendas 2","22"]].every(([n,ip])=>byName(n)?.net.ip==="192.168.0."+ip)&&!!byName("Vendas 1")&&!!byName("Financeiro 1")&&!ok2("Vendas 1","Financeiro 1")&&!ok2("Vendas 2","Financeiro 2")],
   ["Os 4 computadores continuam ligados no switch",()=>["Financeiro 1","Financeiro 2","Vendas 1","Vendas 2"].every(n=>byName(n)&&connected(byName(n)))],["Você não perdeu o acesso ao switch (PC do TI)",()=>{const t=byName("PC do TI");return !!t&&ping(t,"192.168.0.2")}]],
  hints:["Ative o 802.1Q. Crie a VLAN 10 (portas 1 e 2 sem tag) e a VLAN 20 (portas 3 e 4 sem tag).","Ajuste o PVID: portas 1 e 2 em 10, portas 3 e 4 em 20.","Deixe a porta 8 na VLAN 1, senão você se tranca para fora."],
  real:"Tirar do switch o cabo de alguém não vale: o setor precisa continuar trabalhando. Em switch real, salve a configuração antes de sair."},
@@ -1511,7 +1711,7 @@ const JOBS=[
 {id:"virus",t:"Entrou um vírus na empresa",lvl:"Difícil",
  msg:"A rede está lenta e o antivírus apitou em algum computador! Resolva: todos os PCs limpos, atualizados e de volta trabalhando. Cuidado, ele se espalha pela rede.",
  setup(s){const r=home(s),sw=s.d("sw8",480,230,"Switch");s.l(r,"LAN 1",sw,"1");["Recepção","Vendas","Gerência","Estoque"].forEach((n,i)=>{const p=s.d("pc",80+i*190,400,n,d=>{if(i<2)d.virus=true});s.l(p,"Ethernet",sw,String(i+2))})},
- goals:[["Nenhum computador infectado",()=>all("pc").length>=4&&all("pc").every(p=>!p.virus)],["Todos com o sistema atualizado",()=>all("pc").every(p=>p.patched)],["Todos de volta à rede, com internet",()=>all("pc").every(net8)]],
+ goals:[["Nenhum computador infectado",()=>all("pc").length>=4&&all("pc").every(p=>!p.virus)],["Todos com o sistema atualizado",()=>all("pc").every(p=>p.patched)],["Os mesmos computadores de volta à rede, com internet",()=>["Recepção","Vendas","Gerência","Estoque"].every(n=>byName(n))&&all("pc").every(net8)]],
  hints:["Os pacotes vermelhos mostram quem está espalhando. Abra o PC, app Segurança.","Primeiro tire o cabo de TODOS os infectados. Só então verifique e limpe.","Depois de limpar, atualize o sistema e só então ligue o cabo."],
  real:"Na vida real: isolar, limpar ou reinstalar, atualizar, trocar senhas, restaurar do backup e avisar quem for preciso."},
 {id:"backup",t:"Criar a rotina de backup",lvl:"Fácil",
@@ -1592,7 +1792,7 @@ J("Casa e escritório","portas","Acabaram as portas","Fácil","Contratamos mais 
  s=>{const r=home(s);["PC 1","PC 2","PC 3","PC 4","PC 5","PC 6"].forEach((n,i)=>{const p=s.d("pc",80+i*165,380,n);if(i<4)s.l(r,"LAN "+(i+1),p,"Ethernet")})},
  [["6 PCs com cabo e internet",()=>pcs().length>=6&&pcs().every(p=>linkAt(p.id,"Ethernet")&&net8(p))],["Sem loop",()=>!loopSet().size]],["Ponha um switch ligado a uma porta LAN."],"Um switch aumenta o número de portas sem criar outra rede.");
 J("Casa e escritório","cascata","Segundo roteador não navega","Médio","Instalaram um segundo roteador na sala dos fundos e quem liga nele fica sem internet. Ele é o \"Roteador dos fundos\" (senha admin123).",
- s=>{const r=home(s),b=s.d("c6",480,240,"Roteador dos fundos",d=>{d.s.quick=true;d.s.pwd="admin123"});s.l(r,"LAN 1",b,"WAN");pcsOn(s,b,["LAN 1"],["PC dos fundos"],420,480)},
+ s=>{const r=home(s),b=s.d("c6",480,240,"Roteador dos fundos",d=>{d.s.quick=true;d.s.pwd="admin123";d.s.noAuto=true});s.l(r,"LAN 1",b,"WAN");pcsOn(s,b,["LAN 1"],["PC dos fundos"],420,480)},
  [["PC dos fundos com internet",()=>on("PC dos fundos")]],["Os dois roteadores usam 192.168.0.x.","Mude a LAN do segundo para 192.168.10.1, ou use o modo Ponto de Acesso."],"Dois roteadores não podem ter a mesma faixa dos dois lados.");
 J("Casa e escritório","modoap","Uma rede só na casa toda","Médio","Quero que o segundo roteador só repita a rede principal por cabo: nada de outra faixa de IP. O PC dos fundos deve pegar IP do roteador principal.",
  s=>{const r=home(s),b=s.d("c6",480,240,"Roteador dos fundos",d=>{d.s.quick=true;d.s.pwd="admin123";d.s.lan="192.168.10.1";d.s.d1="192.168.10.100";d.s.d2="192.168.10.199"});s.l(r,"LAN 1",b,"WAN");pcsOn(s,b,["LAN 1"],["PC dos fundos"],420,480)},
@@ -1778,9 +1978,401 @@ setInterval(()=>{if(!boss.on||boss.id!=="virus"||queue.length||step||$("modal").
 document.head.append(h("style",{},"#board{background-attachment:local}#waves{max-width:none}#log{position:absolute;left:10px;bottom:10px;width:min(380px,70%);max-height:38%;display:flex;flex-direction:column;background:#fff;border-radius:8px;box-shadow:0 2px 12px #0004;padding:8px}#log .row{gap:4px}#log b{margin-right:auto}#log button{padding:2px 8px}#logl{overflow:auto;margin:6px 0 0;padding-left:22px}#tutor .job{display:block;width:100%;text-align:left;margin:4px 0}#tutor ul{padding-left:4px;list-style:none}#tutor li.err{color:#c0392b}"));
 $("hint").style.cssText="position:sticky;left:40px;top:30px;width:max-content;max-width:70%";
 if(boss.on&&job()){tutor(true)}else boss.on=false;
+/* ---------- planta baixa (estilo diagrama) ---------- */
+let planMode=false,ptool=null,pid=null,roomMat="drywall";
+const PL=()=>P.plan||(P.plan=[]),pit=id=>PL().find(o=>o.id===id),mt=px=>(Math.round(px/PXM*10)/10).toLocaleString("pt-BR")+" m";
+const PSHAPES={ /* nome, largura, altura (40 px = 1 m) */
+ mesa:["Mesa",60,30],reuniao:["Mesa de reunião",120,60],cadeira:["Cadeira",22,22],balcao:["Balcão",100,28],armario:["Armário",50,22],rack:["Rack",28,34],
+ sofa:["Sofá",90,36],cama:["Cama",70,84],vaso:["Vaso sanitário",22,30],pia:["Pia",30,22],escada:["Escada",50,100],plantinha:["Planta (vaso)",24,24],coluna:["Coluna",20,20]};
+const POPEN={door:["Porta",36,36],door2:["Porta dupla",72,36],window:["Janela",60,10]};
+const isOpen=o=>o.t==="open";
+function shapeSvg(k,w,h){const s='fill="#fff" stroke="#5b6670" stroke-width="1.5"',r=(x,y,a,b,rx=2)=>`<rect x="${x}" y="${y}" width="${a}" height="${b}" rx="${rx}" ${s}/>`,c=(x,y,a)=>`<circle cx="${x}" cy="${y}" r="${a}" ${s}/>`,l=(a,b,x,y)=>`<line x1="${a}" y1="${b}" x2="${x}" y2="${y}" stroke="#5b6670" stroke-width="1.5"/>`;
+ if(k==="cadeira")return r(w*.1,h*.2,w*.8,h*.8,5)+r(w*.05,0,w*.9,h*.18);
+ if(k==="reuniao"){let o=r(w*.08,h*.2,w*.84,h*.6,h*.3);for(let i=0;i<4;i++)o+=r(w*(.17+i*.18),0,w*.12,h*.16)+r(w*(.17+i*.18),h*.84,w*.12,h*.16);return o}
+ if(k==="rack")return r(0,0,w,h)+[1,2,3,4].map(i=>l(3,h*i/5,w-3,h*i/5)).join("");
+ if(k==="armario")return r(0,0,w,h)+l(w/2,0,w/2,h);
+ if(k==="sofa")return r(0,0,w,h,8)+r(w*.1,h*.3,w*.8,h*.7,5)+l(w/2,h*.3,w/2,h);
+ if(k==="cama")return r(0,0,w,h,4)+r(w*.1,h*.06,w*.35,h*.18,4)+r(w*.55,h*.06,w*.35,h*.18,4)+l(0,h*.32,w,h*.32);
+ if(k==="vaso")return r(w*.1,0,w*.8,h*.28)+`<ellipse cx="${w/2}" cy="${h*.64}" rx="${w*.38}" ry="${h*.36}" ${s}/>`;
+ if(k==="pia")return r(0,0,w,h)+`<ellipse cx="${w/2}" cy="${h*.55}" rx="${w*.34}" ry="${h*.32}" ${s}/>`;
+ if(k==="escada"){let o=r(0,0,w,h);for(let i=1;i<8;i++)o+=l(0,h*i/8,w,h*i/8);return o+l(w/2,h-6,w/2,6)+l(w/2,6,w/2-6,16)+l(w/2,6,w/2+6,16)}
+ if(k==="plantinha")return[0,72,144,216,288].map(a=>c(w/2+Math.cos(a/57.3)*w*.22,h/2+Math.sin(a/57.3)*h*.22,Math.min(w,h)*.24)).join("")+`<circle cx="${w/2}" cy="${h/2}" r="${w*.16}" fill="#3f9b57"/>`;
+ if(k==="coluna")return`<rect width="${w}" height="${h}" fill="#7d858c"/>`+l(0,0,w,h)+l(0,h,w,0);
+ return r(0,0,w,h)}
+function openSvg(k,w,h){const gap=`<rect x="0" y="-7" width="${w}" height="14" fill="#fff"/>`,st='stroke="#38414a" fill="none" stroke-width="1.5"';
+ const leaf=(x,len,dir)=>`<line x1="${x}" y1="0" x2="${x}" y2="${len}" ${st} stroke-width="3"/><path d="M${x} ${len}A${len} ${len} 0 0 ${dir>0?0:1} ${x+dir*len} 0" ${st} stroke-dasharray="4 3"/>`;
+ if(k==="window")return gap+`<rect x="0" y="-5" width="${w}" height="10" ${st} style="fill:#dff4fb"/><line x1="0" y1="0" x2="${w}" y2="0" ${st}/>`;
+ return gap+(k==="door2"?leaf(0,w/2,1)+leaf(w,w/2,-1):leaf(0,w,1))+`<rect x="0" y="-7" width="${w}" height="${k==="door2"?w/2+7:w+7}" fill="transparent" stroke="none"/>`}
+const boxOf=o=>{const q=(o.r||0)%180;return{bw:q?o.h:o.w,bh:q?o.w:o.h}};
+/* o.x,o.y = canto de cima/esquerda da caixa já girada; porta/janela: centro na parede */
+function itemSvg(o){
+ const on=planMode&&pid===o.id,attr=`data-p="${o.id}" style="pointer-events:${planMode&&!ptool&&!tool?"all":"none"};cursor:move"`,sel=(x,y,a,b)=>on?`<rect x="${x-3}" y="${y-3}" width="${a+6}" height="${b+6}" fill="none" stroke="#ff2d8b" stroke-width="2" stroke-dasharray="6 4"/>`:"";
+ const grip=(x,y)=>on?`<rect data-grip="${o.id}" x="${x-7}" y="${y-7}" width="14" height="14" fill="#ff2d8b" style="pointer-events:all;cursor:nwse-resize"/>`:"";
+ const txt=(x,y,t,size=12,extra="")=>`<text x="${x}" y="${y}" font-size="${size}" text-anchor="middle" fill="#2b333a" stroke="#fff" stroke-width="3" paint-order="stroke" ${extra}>${esc_(t)}</text>`;
+ if(o.t==="room")return`<g ${attr}><rect x="${o.x}" y="${o.y}" width="${o.w}" height="${o.h}" fill="${o.color||"#f3f1ea"}" stroke="${o.m?"none":"#8a949c"}" stroke-dasharray="8 5"/>${txt(o.x+o.w/2,o.y+17,o.label,14,'font-weight="bold"')}${txt(o.x+o.w/2,o.y+32,`${mt(o.w)} × ${mt(o.h)} · ${(o.w*o.h/PXM/PXM).toLocaleString("pt-BR",{maximumFractionDigits:1})} m²`,11)}${sel(o.x,o.y,o.w,o.h)}${grip(o.x+o.w,o.y+o.h)}</g>`;
+ if(o.t==="text")return`<g ${attr}><rect x="${o.x}" y="${o.y}" width="${o.w}" height="${o.h}" fill="transparent"/>${txt(o.x+o.w/2,o.y+o.h/2+5,o.label,15)}${sel(o.x,o.y,o.w,o.h)}</g>`;
+ if(o.t==="dim"){const x2=o.x+o.w,y2=o.y+o.h,L=Math.hypot(o.w,o.h)||1,nx=-o.h/L*7,ny=o.w/L*7,ln=(a,b,c,d,s=1.5)=>`<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="#0b4f9c" stroke-width="${s}"/>`;
+  return`<g ${attr}>${ln(o.x,o.y,x2,y2)}${ln(o.x-nx,o.y-ny,o.x+nx,o.y+ny)}${ln(x2-nx,y2-ny,x2+nx,y2+ny)}<line x1="${o.x}" y1="${o.y}" x2="${x2}" y2="${y2}" stroke="${on?"#ff2d8b":"transparent"}" stroke-width="${on?4:12}" opacity="${on?.6:1}"/>${txt((o.x+x2)/2,(o.y+y2)/2-6,mt(L),12)}</g>`}
+ if(isOpen(o))return`<g ${attr}><g transform="translate(${o.x} ${o.y}) rotate(${o.r||0}) translate(${-o.w/2} 0)">${openSvg(o.k,o.w,o.h)}${on?`<rect x="-3" y="-10" width="${o.w+6}" height="20" fill="none" stroke="#ff2d8b" stroke-width="2" stroke-dasharray="6 4"/>`:""}</g></g>`;
+ const{bw,bh}=boxOf(o);
+ return`<g ${attr}><g transform="translate(${o.x+bw/2} ${o.y+bh/2}) rotate(${o.r||0}) translate(${-o.w/2} ${-o.h/2})"><rect width="${o.w}" height="${o.h}" fill="transparent"/>${shapeSvg(o.k,o.w,o.h)}</g>${o.label?txt(o.x+bw/2,o.y+bh+13,o.label,11):""}${sel(o.x,o.y,bw,bh)}${grip(o.x+bw,o.y+bh)}</g>`}
+const esc_=t=>String(t==null?"":t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function drawPlan(){
+ let s=$("plan");if(!s){s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.id="plan";$("inner").insertBefore(s,$("wires"))}
+ const rank={room:0,obj:1,text:2,dim:2};
+ s.innerHTML=PL().filter(o=>!isOpen(o)).sort((a,b)=>rank[a.t]-rank[b.t]).map(itemSvg).join("");
+ if(PL().length)$("hint").hidden=true;hook(s);planBar()}
+/* portas e janelas ficam por cima das paredes */
+const _wp=wires;wires=()=>{_wp();const svg=$("wires"),g=document.createElementNS("http://www.w3.org/2000/svg","g");g.innerHTML=PL().filter(isOpen).map(itemSvg).join("");const walls=svg.querySelectorAll("[data-w]");if(walls.length)walls[walls.length-1].after(g);else svg.prepend(g);hook(g)};
+/* paredes da sala acompanham a sala */
+const sides=o=>({n:[o.x,o.y,o.x+o.w,o.y],s:[o.x,o.y+o.h,o.x+o.w,o.y+o.h],o:[o.x,o.y,o.x,o.y+o.h],l:[o.x+o.w,o.y,o.x+o.w,o.y+o.h]});
+function syncRoom(o){const g=sides(o);for(const w of P.walls)if(w.rid===o.id)[w.x1,w.y1,w.x2,w.y2]=g[w.side]}
+function setRoomWalls(o,m){o.m=m;P.walls=P.walls.filter(w=>w.rid!==o.id);if(m)for(const[side,[x1,y1,x2,y2]]of Object.entries(sides(o)))P.walls.push({x1,y1,x2,y2,m,rid:o.id,side})}
+const newId=()=>"p"+Date.now().toString(36)+Math.floor(Math.random()*1e5).toString(36);
+function snapOpen(o){let best=null;for(const w of P.walls){const dx=w.x2-w.x1,dy=w.y2-w.y1,L2=dx*dx+dy*dy;if(!L2)continue;const half=Math.min(.5,o.w/2/Math.sqrt(L2));let t=((o.x-w.x1)*dx+(o.y-w.y1)*dy)/L2;t=Math.max(half,Math.min(1-half,t));const px=w.x1+t*dx,py=w.y1+t*dy,d=Math.hypot(o.x-px,o.y-py);if(d<30&&(!best||d<best.d))best={d,px,py,a:Math.atan2(dy,dx)*180/Math.PI}}
+ if(best){o.x=best.px;o.y=best.py;const flip=(o.r||0)-((Math.round(best.a)%180)+180)%180;o.r=(((Math.round(best.a)%180)+180)%180+(((flip%360)+360)%360>=90&&((flip%360)+360)%360<270?180:0))%360}}
+const world=e=>{const r=$("inner").getBoundingClientRect();return[(e.clientX-r.left)/Z,(e.clientY-r.top)/Z]},snapTo=(v,s)=>Math.round(v/s)*s;
+function follow(move,end){const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up);removeEventListener("pointercancel",up);end()};addEventListener("pointermove",move);addEventListener("pointerup",up);addEventListener("pointercancel",up)}
+function hook(root){root.querySelectorAll("[data-p]").forEach(el=>el.onpointerdown=e=>{
+ if(!planMode||ptool||tool||e.button!==0)return;e.preventDefault();e.stopPropagation();
+ const grip=e.target.dataset.grip,o=pit(el.dataset.p);if(!o)return;const was={...o},[sx,sy]=world(e);let moved=false;pid=o.id;clearSel();redrawPlan();
+ follow(m=>{const[x,y]=world(m),dx=x-sx,dy=y-sy;if(Math.abs(dx)+Math.abs(dy)>4)moved=true;if(!moved)return;
+  if(grip){if(o.t==="room"){o.w=Math.max(60,snapTo(was.w+dx,20));o.h=Math.max(60,snapTo(was.h+dy,20))}else{const b=boxOf(was),bw=Math.max(10,snapTo(b.bw+dx,5)),bh=Math.max(10,snapTo(b.bh+dy,5)),q=(o.r||0)%180;o.w=q?bh:bw;o.h=q?bw:bh}}
+  else if(isOpen(o)){o.x=was.x+dx;o.y=was.y+dy}else{const g=o.t==="room"?20:10;o.x=snapTo(was.x+dx,g);o.y=snapTo(was.y+dy,g)}
+  if(o.t==="room")syncRoom(o);redrawPlan()},
+ ()=>{if(moved){if(isOpen(o))snapOpen(o);save();board()}})})}
+function redrawPlan(){drawPlan();wires();markSel();labels()}
+function planDel(){const o=pit(pid);if(!o)return;P.plan=PL().filter(x=>x!==o);P.walls=P.walls.filter(w=>w.rid!==o.id);pid=null;save();board()}
+function planRot(){const o=pit(pid);if(!o||o.t==="room"||o.t==="dim"||o.t==="text")return;o.r=((o.r||0)+90)%360;save();board()}
+function planDup(){const o=pit(pid);if(!o)return;const n={...o,id:newId(),x:o.x+30,y:o.y+30};if(n.t==="room"){n.x=o.x+o.w;n.y=o.y}PL().push(n);if(n.t==="room")setRoomWalls(n,n.m);pid=n.id;save();board()}
+function planBar(){
+ let bar=$("planbar");if(!bar){bar=h("div",{id:"planbar"});$("main").append(bar)}
+ const o=planMode&&pit(pid);bar.hidden=!o;if(!o)return bar.replaceChildren();
+ const commit=()=>{if(o.t==="room")syncRoom(o);save();board()};
+ const num=(lab,key,min)=>h("label",{},lab,h("input",{type:"number",step:"0.1",min:"0.2",value:Math.round(o[key]/PXM*100)/100,onchange:e=>{const v=+e.target.value*PXM;if(v>=min&&v<8000){o[key]=Math.round(v);commit()}}}));
+ const sel=(lab,val,opts,f)=>h("label",{},lab,h("select",{value:val,onchange:e=>f(e.target.value)},opts.map(([k,l])=>h("option",{value:k},l))));
+ bar.replaceChildren(...[
+  o.t!=="dim"&&!isOpen(o)&&h("label",{},"Nome",h("input",{value:o.label||"",maxlength:40,onchange:e=>{o.label=e.target.value.trim();if(o.t==="text")o.w=Math.max(40,o.label.length*9);commit()}})),
+  o.t==="room"&&num("Largura (m)","w",60),o.t==="room"&&num("Comprimento (m)","h",60),o.t==="obj"&&num("Largura (m)","w",8),o.t==="obj"&&num("Fundo (m)","h",8),isOpen(o)&&num("Largura (m)","w",16),
+  o.t==="room"&&sel("Paredes",o.m||"",[["","Sem parede (área)"],...Object.entries(MAT).map(([k,m])=>[k,m.n])],v=>{setRoomWalls(o,v||null);if(v)roomMat=v;save();board()}),
+  o.t==="room"&&sel("Piso",o.color||"#f3f1ea",[["#f3f1ea","Bege"],["#e6f0fb","Azul"],["#e8f5e6","Verde"],["#fdf0e1","Laranja"],["#f4e9f7","Lilás"],["#e9ecef","Cinza"],["#ffffff","Branco"]],v=>{o.color=v;commit()}),
+  (o.t==="obj"||isOpen(o))&&h("button",{onclick:planRot},"⟳ Girar"),h("button",{onclick:planDup},"Duplicar"),h("button",{onclick:planDel},"Apagar"),h("button",{onclick:()=>{pid=null;board()}},"OK")].filter(Boolean))}
+const viewCenter=()=>{const b=$("board");return[snapTo((b.scrollLeft+b.clientWidth/2)/Z,20),snapTo((b.scrollTop+b.clientHeight/2)/Z,20)]};
+function addPlan(t,k){const[cx0,cy0]=viewCenter(),n=PL().length%5*15;let o;
+ if(t==="text")o={t,label:"Texto",w:60,h:24};else if(t==="open")o={t,k,w:POPEN[k][1],h:POPEN[k][2],r:0};else o={t:"obj",k,w:PSHAPES[k][1],h:PSHAPES[k][2],r:0};
+ Object.assign(o,{id:newId(),x:cx0+n,y:cy0+n});if(isOpen(o))snapOpen(o);PL().push(o);pid=o.id;ptool=tool=null;clearSel();save();pal();board()}
+/* desenhar sala ou cota arrastando */
+$("board").addEventListener("pointerdown",e=>{if(!ptool||e.button!==0||e.target===$("board"))return;e.preventDefault();e.stopPropagation();
+ const g=ptool==="room"?20:10,[ax,ay]=world(e).map(v=>snapTo(v,g)),o={id:newId(),t:ptool,x:ax,y:ay,w:0,h:0};if(o.t==="room"){o.label="Sala "+(PL().filter(x=>x.t==="room").length+1)}PL().push(o);
+ follow(m=>{const[x,y]=world(m).map(v=>snapTo(v,g));if(o.t==="room"){o.x=Math.min(ax,x);o.y=Math.min(ay,y);o.w=Math.abs(x-ax);o.h=Math.abs(y-ay)}else{o.w=x-ax;o.h=y-ay}drawPlan()},
+ ()=>{const ok=o.t==="room"?o.w>=40&&o.h>=40:Math.hypot(o.w,o.h)>=20;if(!ok)P.plan=PL().filter(x=>x!==o);else{if(o.t==="room")setRoomWalls(o,roomMat||null);pid=o.id;ptool=null}save();pal();board()})},true);
+function template(kind){const[cx0,cy0]=viewCenter(),ox=cx0-320,oy=cy0-200;
+ const room=(x,y,w,h_,label,color,m="drywall")=>{const o={id:newId(),t:"room",x:ox+x,y:oy+y,w,h:h_,label,color};PL().push(o);setRoomWalls(o,m)};
+ const obj=(k,x,y,r=0,label)=>PL().push({id:newId(),t:"obj",k,x:ox+x,y:oy+y,w:PSHAPES[k][1],h:PSHAPES[k][2],r,label});
+ const op=(k,x,y,r=0)=>PL().push({id:newId(),t:"open",k,x:ox+x,y:oy+y,w:POPEN[k][1],h:POPEN[k][2],r});
+ if(kind==="office"){room(0,0,240,200,"Recepção","#fdf0e1");room(240,0,400,200,"Escritório","#e6f0fb");room(0,200,240,200,"Reunião","#e8f5e6","vidro");room(240,200,240,200,"Diretoria","#f4e9f7");room(480,200,160,200,"Sala técnica","#e9ecef","tijolo");
+  obj("balcao",60,80);obj("cadeira",100,50);obj("sofa",20,150);for(const x of[280,400,520]){obj("mesa",x,70);obj("cadeira",x+19,105,180)}obj("armario",580,10);obj("reuniao",60,280);obj("mesa",320,270);obj("cadeira",339,240);obj("rack",590,270);obj("plantinha",12,12);
+  op("door2",196,0);op("door",240,120,90);op("door",210,200);op("door",278,200);op("door",500,200);op("window",420,0);op("window",100,400);op("window",360,400)}
+ else{room(0,0,480,360,"Sala de aula","#f3f1ea","tijolo");obj("balcao",190,40,0,"Professor");for(const y of[130,210,290])for(const x of[50,150,270,370]){obj("mesa",x,y);obj("cadeira",x+19,y+34,180)}obj("rack",440,10);op("door",0,60,90);op("window",120,360);op("window",340,360)}
+ pid=null;ptool=tool=null;save();pal();board()}
+function planPal(){
+ const b=(l,f,on)=>h("button",{class:on?"on":"",onclick:f},l);
+ const st=(label,svg,f)=>{const e=h("button",{class:"thumb",onclick:f});e.innerHTML=svg;e.append(h("span",{},label));return e};
+ const pick=v=>{ptool=ptool===v?null:v;tool=null;pid=null;pal();board()};
+ $("pal").replaceChildren(...[h("button",{class:"p",onclick:()=>{planMode=false;ptool=tool=null;pid=null;pal();board()}},"← Voltar aos aparelhos"),
+  h("b",{},"Desenhar"),h("small",{},ptool||tool?"Arraste no quadro para desenhar.":"Escolha e arraste no quadro."),
+  b("▭ Sala (com paredes)",()=>pick("room"),ptool==="room"),b("↔ Cota (medida)",()=>pick("dim"),ptool==="dim"),b("T Texto",()=>addPlan("text")),
+  h("small",{},"Parede das novas salas:"),h("select",{value:roomMat,onchange:e=>roomMat=e.target.value},[["","Sem parede (área)"],...Object.entries(MAT).map(([k,m])=>[k,m.n])].map(([k,l])=>h("option",{value:k},l))),
+  h("small",{},"Parede solta:"),...Object.entries(MAT).map(([k,m])=>{const e=b(m.n,()=>{tool=tool===k?null:k;ptool=null;pid=null;pal();board()},tool===k);e.style.borderLeft="8px solid "+m.c;return e}),
+  h("b",{},"Portas e janelas"),...Object.entries(POPEN).map(([k,[n,w]])=>st(n,`<svg viewBox="-8 -12 ${w+16} ${k==="window"?24:k==="door2"?w/2+20:w+20}" style="height:36px;width:100%">${openSvg(k,w)}</svg>`,()=>addPlan("open",k))),
+  h("b",{},"Móveis"),...Object.entries(PSHAPES).map(([k,[n,w,hh]])=>st(n,`<svg viewBox="-3 -3 ${w+6} ${hh+6}" style="height:36px;width:100%">${shapeSvg(k,w,hh)}</svg>`,()=>addPlan("obj",k))),
+  h("b",{},"Plantas prontas"),b("Escritório",()=>template("office")),b("Sala de aula",()=>template("class")),
+  h("hr"),b("Apagar a planta",()=>ask("Apagar toda a planta (salas, paredes e móveis)? Os aparelhos ficam.",()=>{P.plan=[];P.walls=[];pid=null;save();board()}))]);
+ $("board").style.cursor=tool||ptool?"crosshair":"";$("inner").style.touchAction="none";
+}
+const _pp=pal;pal=()=>{if(planMode)return planPal();_pp();$("pal").prepend(h("button",{class:"p",id:"planbtn",onclick:()=>{planMode=true;tool=null;pal();board()}},"📐 Desenhar planta"))};
+const _bp=board;board=()=>{if(pid&&!pit(pid))pid=null;_bp();drawPlan()};
+addEventListener("keydown",e=>{if(!planMode||$("modal").style.display==="flex"||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
+ if(e.key==="Escape"){ptool=tool=null;pid=null;pal();board()}else if(pid&&!SEL.devs.size&&!SEL.walls.size){if(e.key==="Delete"||e.key==="Backspace"){e.preventDefault();planDel()}else if(e.key.toLowerCase()==="r"&&!e.ctrlKey&&!e.metaKey)planRot()}});
+document.head.append(h("style",{},"#plan{position:absolute;inset:0;width:100%;height:100%;max-height:none;pointer-events:none;overflow:visible}#planbar{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:end;justify-content:center;width:max-content;max-width:96%;background:#fff;padding:8px 12px;border-radius:8px;box-shadow:0 2px 12px #0004;font-size:12px}#planbar[hidden]{display:none}#planbar label{display:flex;flex-direction:column;gap:2px}#planbar input{width:120px;padding:4px}#planbar input[type=number]{width:80px}#planbar select{padding:4px}#planbar button{padding:5px 10px}"));
+P.plan=P.plan||[];histReset();
+/* ---------- orçamento (botão discreto na barra de zoom) ---------- */
+const ORC=(()=>{const d={rate:80,margin:0,slack:3,cat:"cat6",price:{},hours:{},off:{},extra:[]};try{Object.assign(d,JSON.parse(localStorage.getItem("bancadaOrc"))||{})}catch(e){}return d})();
+const orcSave=()=>{try{localStorage.setItem("bancadaOrc",JSON.stringify(ORC))}catch(e){}};
+const brl=v=>v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+/* preços de exemplo: o usuário troca pelos do fornecedor dele */
+function refPrice(d){const t=T(d),p=t.ports.length;
+ if(d.type==="c6")return 250;if(d.type==="mk")return t.os==="forti"||t.os==="ng"||t.os==="pf"?3500:600;
+ if(d.type==="sg")return p>40?3500:p>16?1800:p>9?900:300;if(["sw","sf","sw8"].includes(d.type))return p>40?1800:p>16?700:120;
+ return{re:300,ap:450,srv:12000,pc:3000,note:3500,phone:1500,prn:1200,cam:300}[d.type]||(t.ctrl?800:200)}
+const orcClient=d=>["pc","note","phone","prn"].includes(d.type);
+function orcData(){
+ const items=[],add=(sec,key,name,qty,price,off)=>{if(qty<=0)return;const u=ORC.price[key]??price,on=!(ORC.off[key]??off);items.push({sec,key,name,qty,u,on,total:on?qty*u:0})};
+ const groups=new Map();for(const d of P.devs){if(["cloud","isp"].includes(d.type))continue;const t=T(d),k="d:"+(d.m||d.type);const g=groups.get(k)||{d,n:0,name:(t.brand==="Genéricos"?"":t.brand+" ")+t.name};g.n++;groups.set(k,g)}
+ for(const[k,g]of groups)add("Equipamentos",k,g.name,g.n,refPrice(g.d),orcClient(g.d));
+ let copper=0,fiber=0,runs=0,fruns=0,points=0;
+ for(const l of P.links){const a=dev(l.a[0]),b=dev(l.b[0]);if(!a||!b||a.type==="cloud"||b.type==="cloud")continue;const[ax,ay]=center(a),[bx,by]=center(b),m=Math.ceil((Math.abs(ax-bx)+Math.abs(ay-by))/PXM+ +ORC.slack);
+  if(l.a[1]==="Fibra"||l.b[1]==="Fibra"){fiber+=m;fruns++}else{copper+=m;runs++;if([a,b].some(x=>["pc","prn","cam","ap"].includes(x.type)))points++}}
+ const c6=ORC.cat==="cat6";
+ add("Cabeamento",ORC.cat,(c6?"Cabo de rede Cat6":"Cabo de rede Cat5e")+" (metro)",copper,c6?4:2.5);
+ add("Cabeamento","rj45","Conector RJ45 com capa",runs*2,c6?2.5:1.2);
+ add("Cabeamento","keystone","Ponto de rede (tomada keystone com espelho)",points,28);
+ add("Cabeamento","canaleta","Canaleta ou eletroduto (metro)",Math.max(0,copper-runs*ORC.slack),9);
+ add("Cabeamento","fibra","Cabo de fibra óptica drop (metro)",fiber,2);
+ add("Cabeamento","conf","Conector óptico",fruns*2,8);
+ const racks=(P.plan||[]).filter(o=>o.k==="rack").length;
+ add("Infraestrutura","rack","Rack de parede",racks,650);add("Infraestrutura","patch","Patch panel 24 portas",racks,280);
+ ORC.extra.forEach((x,i)=>items.push({sec:"Outros itens",key:"x"+i,i,name:x.name,qty:x.qty,u:x.price,on:true,total:x.qty*x.price}));
+ const n=f=>P.devs.filter(f).length,labor=[],job=(key,name,qty,hours)=>{if(qty<=0)return;const hr=ORC.hours[key]??hours;labor.push({key,name,qty,hr,total:qty*hr*ORC.rate})};
+ job("lcabo","Passar, crimpar e testar cabo",runs+fruns,1);
+ job("lrot","Instalar e configurar roteador ou firewall",n(d=>d.type==="c6"||d.type==="mk"),2);
+ job("lsw","Instalar switch",n(d=>["sg","sw","sf","sw8"].includes(d.type)),1);
+ job("lap","Instalar e configurar access point",n(d=>d.type==="ap"||d.type==="re"),1);
+ job("lsrv","Configurar servidor",n(d=>d.type==="srv"),4);
+ job("lpc","Configurar computador, impressora ou câmera",n(d=>["pc","note","prn","cam"].includes(d.type)),.5);
+ const mat=items.reduce((s,x)=>s+x.total,0),work=labor.reduce((s,x)=>s+x.total,0),extra=(mat+work)*ORC.margin/100;
+ return{items,labor,mat,work,extra,total:mat+work+extra}}
+function orcText(o){const l=["ORÇAMENTO DE REDE (valores estimados)",""];
+ for(const sec of[...new Set(o.items.filter(x=>x.on).map(x=>x.sec))]){l.push(sec.toUpperCase());for(const x of o.items.filter(x=>x.on&&x.sec===sec))l.push(`- ${x.qty} x ${x.name}: ${brl(x.u)} = ${brl(x.total)}`);l.push("")}
+ if(o.labor.length){l.push("MÃO DE OBRA ("+brl(+ORC.rate)+" por hora)");for(const x of o.labor)l.push(`- ${x.name}: ${x.qty} x ${String(x.hr).replace(".",",")} h = ${brl(x.total)}`);l.push("")}
+ l.push("Materiais: "+brl(o.mat),"Mão de obra: "+brl(o.work));if(o.extra)l.push(`Margem (${ORC.margin}%): ${brl(o.extra)}`);l.push("TOTAL: "+brl(o.total));return l.join("\n")}
+function budget(){
+ const o=orcData(),top=$("mb").scrollTop,again=()=>{orcSave();budget()};
+ const num=(val,set,w=80,label="valor")=>h("input",{type:"number",min:"0",step:"any",value:val,"aria-label":label,style:`width:${w}px;padding:4px`,onchange:e=>{const v=parseFloat(e.target.value);if(v>=0){set(v);again()}}});
+ const table=(head,rows)=>h("table",{},h("tr",{},head.map(x=>h("th",{},x))),rows);
+ const secs=[...new Set(o.items.map(x=>x.sec))],nv={name:"",qty:1,price:0};
+ const body=[h("p",{},h("small",{},"Preços e horas são exemplos para estudo: troque pelos seus. Desmarque o que o cliente já tem.")),
+  h("div",{class:"row",style:"flex-wrap:wrap;gap:12px;margin-bottom:8px"},
+   h("label",{},"Valor da hora (R$) ",num(ORC.rate,v=>ORC.rate=v,90,"Valor da hora")),h("label",{},"Margem (%) ",num(ORC.margin,v=>ORC.margin=v,70,"Margem")),
+   h("label",{},"Sobra por cabo (m) ",num(ORC.slack,v=>ORC.slack=v,70,"Sobra por cabo")),
+   h("label",{},"Categoria ",h("select",{value:ORC.cat,onchange:e=>{ORC.cat=e.target.value;again()}},[["cat6","Cat6"],["cat5e","Cat5e"]].map(([k,l])=>h("option",{value:k},l))))),
+  ...secs.map(sec=>h("div",{class:"card",style:"margin-bottom:8px"},h("b",{},sec),table(["","Item","Qtd.","Preço unitário (R$)","Subtotal"],o.items.filter(x=>x.sec===sec).map(x=>h("tr",{},
+    h("td",{},x.i===undefined?h("input",{type:"checkbox",checked:x.on,"aria-label":"Incluir "+x.name,onchange:e=>{ORC.off[x.key]=!e.target.checked;again()}}):h("button",{onclick:()=>{ORC.extra.splice(x.i,1);again()}},"✕")),
+    h("td",{},x.name),h("td",{},x.qty),h("td",{},num(x.u,v=>{if(x.i===undefined)ORC.price[x.key]=v;else ORC.extra[x.i].price=v},90,"Preço de "+x.name)),h("td",{},brl(x.total))))))),
+  o.labor.length?h("div",{class:"card",style:"margin-bottom:8px"},h("b",{},"Mão de obra"),table(["Serviço","Qtd.","Horas cada","Subtotal"],o.labor.map(x=>h("tr",{},h("td",{},x.name),h("td",{},x.qty),h("td",{},num(x.hr,v=>ORC.hours[x.key]=v,70,"Horas de "+x.name)),h("td",{},brl(x.total)))))):null,
+  !o.items.length&&!o.labor.length?h("p",{},"Coloque aparelhos no quadro e ligue os cabos para montar o orçamento."):null,
+  h("div",{class:"card",style:"margin-bottom:8px"},h("b",{},"Acrescentar item"),h("div",{class:"row",style:"flex-wrap:wrap;gap:8px"},
+   h("input",{placeholder:"Nome (ex.: nobreak)",oninput:e=>nv.name=e.target.value}),h("label",{},"Qtd. ",h("input",{type:"number",min:"1",value:1,style:"width:70px",oninput:e=>nv.qty=+e.target.value})),h("label",{},"Preço (R$) ",h("input",{type:"number",min:"0",step:"any",style:"width:100px",oninput:e=>nv.price=+e.target.value})),
+   h("button",{onclick:()=>{if(!nv.name.trim()||!(nv.qty>0)||!(nv.price>=0))return toast("Preencha nome, quantidade e preço.");ORC.extra.push({name:nv.name.trim(),qty:nv.qty,price:nv.price});again()}},"Adicionar"))),
+  h("div",{class:"card"},h("div",{},"Materiais: "+brl(o.mat)),h("div",{},"Mão de obra: "+brl(o.work)),o.extra?h("div",{},"Margem: "+brl(o.extra)):null,h("h2",{id:"orctotal"},"Total: "+brl(o.total)),
+   h("button",{class:"p",onclick:()=>{const a=$("orctxt");a.hidden=false;a.value=orcText(orcData());a.select();try{navigator.clipboard.writeText(a.value).then(()=>toast("Orçamento copiado."),()=>toast("Selecione o texto e copie."))}catch(e){toast("Selecione o texto e copie.")}}},"Copiar orçamento em texto"),
+   h("textarea",{id:"orctxt",hidden:true,rows:12,readOnly:true,style:"width:100%;margin-top:8px;box-sizing:border-box"}))];
+ modal("Orçamento",[],...body.filter(Boolean));$("mb").scrollTop=top}
+$("zoom").prepend(h("button",{id:"orcbtn",title:"Orçamento","aria-label":"Orçamento",onclick:()=>{$("mb").scrollTop=0;budget()},style:"opacity:.35"},"🧮"));
+/* ---------- IP como na vida real: a TP-Link troca a própria LAN quando a WAN cai na mesma faixa ---------- */
+function autoLan(){let done=false;for(const r of P.devs){if(r.type!=="c6"||r.s.noAuto||T(r).brand!=="TP-Link"||!r.s.power||!wanConflict(r))continue;
+ const old=[r.s.lan,r.s.d1,r.s.d2],use=(lan)=>{const pre=lan.replace(/\d+$/,"");[r.s.lan,r.s.d1,r.s.d2]=[lan,pre+"100",pre+"199"]};
+ const free=["192.168.0.1","192.168.1.1","192.168.2.1","192.168.3.1"].find(ip=>{if(ip===old[0])return false;use(ip);return!wanConflict(r)});
+ if(!free){[r.s.lan,r.s.d1,r.s.d2]=old;continue}done=true;
+ toast(`${r.name}: a porta WAN recebeu a mesma faixa da LAN, então o roteador mudou sozinho o IP dele para ${free}.`)}return done}
+const _svLan=save;save=()=>{if(!restoring)autoLan();_svLan()};
+/* ---------- extensores OneMesh ---------- */
+const wpsAt=new Map();
+const meshOn=r=>T(r).brand==="TP-Link"&&!!r.s.mesh;
+/* roteador em que o extensor está de fato conectado agora (ou null) */
+function reLink(x){const r=x.re.parent&&dev(x.re.parent);if(!r||r.type!=="c6"||!r.s.power||night(r.s))return null;const s=r.s;if(!s.on2&&!s.on5)return null;
+ const v=rssi(r,x,s.on2?"2":"5");if(v<=-82)return null;const key=s.on2?s.k2:s.k5,open=(s.on2?s.sec2:s.sec5)==="Sem segurança";if(!meshOn(r)&&!open&&x.re.key!==key)return null;return{r,v,mesh:meshOn(r)}}
+const reSsid=(x,l,b)=>l.mesh?l.r.s["s"+b]:x.re.ssid+"_EXT";
+const _nets=networks;networks=c=>{const out=_nets(c);for(const x of P.devs){if(x.type!=="re")continue;const l=reLink(x);if(!l)continue;const s=l.r.s;
+ for(const b of["2","5"]){if(!s["on"+b]||(b==="5"&&T(l.r).g24))continue;const v=rssi(x,c,b);if(v>-82)out.push({r:l.r,via:x,b,ssid:reSsid(x,l,b),open:s["sec"+b]==="Sem segurança",key:s["k"+b],hidden:s["h"+b],v})}}return out.sort((a,b)=>b.v-a.v)};
+const _lb=labels;labels=()=>{_lb();for(const d of P.devs){if(!isWifi(d))continue;const a=radio(d),el=a&&a.via&&document.querySelector(`[data-s="${d.id}"]`);if(el)el.textContent+=" · via "+a.via.name}};
+/* linha tracejada entre o extensor e o roteador */
+const _wm=wires;wires=()=>{_wm();const svg=$("wires"),g=document.createElementNS("http://www.w3.org/2000/svg","g");g.innerHTML=P.devs.filter(d=>d.type==="re").map(x=>{const l=reLink(x);if(!l)return"";const[ax,ay]=center(x),[bx,by]=center(l.r);return`<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="#0a8f86" stroke-width="2" stroke-dasharray="3 7"/>`}).join("");svg.prepend(g)};
+function rePair(x,r){const s=r.s,b=s.on2?"2":"5";x.re={parent:r.id,ssid:s["s"+b],key:s["k"+b]};save();board()}
+function reBox(x){
+ const l=reLink(x),p=x.re.parent&&dev(x.re.parent),led=!l?"apagada":l.v>-67?"azul (bom sinal)":"vermelha (sinal fraco, aproxime do roteador)";
+ const found=P.devs.filter(r=>r.type==="c6"&&r.s.power&&!night(r.s)&&(r.s.on2||r.s.on5)&&rssi(r,x,r.s.on2?"2":"5")>-82);
+ const v={id:found[0]?.id,pw:""},msg=h("p"),say=(k,t)=>{msg.className=k;msg.textContent=t};
+ const again=()=>{openDev(x)};
+ return h("div",{},h("div",{class:"note"},l?(l.mesh?`Na malha OneMesh de ${l.r.name}: mesmo nome de rede e senha.`:`Funcionando como repetidor comum de ${l.r.name} (OneMesh desligado no roteador). Rede: ${x.re.ssid}_EXT.`):p?`Sem sinal do ${p.name}: confira a distância, as paredes, o Wi-Fi do roteador e a senha.`:"Ainda não configurado."),
+  h("p",{},"Luz de sinal: "+led+(l?` · ${l.v} dBm`:"")),
+  h("h3",{},"Jeito 1: botão WPS"),h("p",{},"Aperte o WPS no roteador e, em até 2 minutos, o WPS aqui."),
+  h("button",{class:"p",id:"rewps",onclick:()=>{const r=found.filter(r=>Date.now()-(wpsAt.get(r.id)||0)<120000).sort((a,b)=>rssi(b,x,"2")-rssi(a,x,"2"))[0];if(!r)return toast("Nenhum roteador ao alcance com o WPS apertado nos últimos 2 minutos.");rePair(x,r);again()}},"Apertar WPS do extensor"),
+  h("h3",{},"Jeito 2: assistente (como no app Tether)"),found.length?[field("Rede",h("select",{value:v.id,onchange:e=>v.id=e.target.value},found.map(r=>h("option",{value:r.id},`${r.s.on2?r.s.s2:r.s.s5} (${rssi(r,x,r.s.on2?"2":"5")} dBm)`)))),field("Senha do Wi-Fi",h("input",{type:"password",oninput:e=>v.pw=e.target.value})),
+   h("button",{class:"p",onclick:()=>{const r=dev(v.id),s=r.s,b=s.on2?"2":"5";if(s["sec"+b]!=="Sem segurança"&&v.pw!==s["k"+b])return say("err","Senha incorreta.");rePair(x,r);again()}},"Conectar"),msg]:h("p",{},"Nenhuma rede ao alcance. Aproxime o extensor do roteador."),
+  h("p",{},h("button",{onclick:()=>ask("Voltar o extensor ao padrão de fábrica?",()=>{x.re={parent:null,ssid:"",key:""};save();board();openDev(x)})},"Apertar Reset")))}
+const _mb=moreBox;moreBox=d=>{if(d.type==="re")return[reBox(d)];const out=_mb(d);if(d.type==="c6"&&d.s.power)return[].concat(out,h("button",{id:"rtwps",onclick:()=>{if(!d.s.wps)return toast("O WPS está desligado neste roteador.");wpsAt.set(d.id,Date.now());toast("WPS do roteador ligado por 2 minutos.")}},"Apertar botão WPS"));return out};
+/* celular: barra de envio numa linha só e controles menores */
+document.head.append(h("style",{},"@media(max-width:700px){#send{flex-wrap:nowrap!important;overflow-x:auto;white-space:nowrap}#send>*{flex:0 0 auto}#zoom{right:4px;bottom:4px;gap:2px;padding:3px}#zoom button{padding:4px 7px!important;font-size:13px}#planbar{bottom:48px;max-height:34%;overflow:auto;gap:5px;padding:5px}#planbar input{width:90px}#planbar input[type=number]{width:60px}}"));
+/* ---------- exportar: desenho técnico (PDF) e vídeo do tráfego ---------- */
+async function saveFile(name,blob){
+ let dl=null;try{dl=window.claude&&await window.claude.use("downloads")}catch(e){}
+ if(dl){try{await dl.save({filename:name,data:blob});toast("Arquivo salvo.")}catch(e){toast(e.code==="declined"?"Download cancelado.":e.code==="host_unavailable"?"Este aplicativo não salva arquivos. Abra no navegador ou no computador.":"Não foi possível salvar agora. Tente de novo.")}return}
+ if(window.claude)return toast("O download não está disponível nesta tela. Abra no navegador.");
+ const a=h("a",{href:URL.createObjectURL(blob),download:name});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+const today=()=>new Date().toLocaleDateString("pt-BR");
+const symKind=d=>d.type==="c6"?"router":d.type==="mk"?(["forti","pf","ng"].includes(T(d).os)?"firewall":"router"):["sg","sw","sf","sw8"].includes(d.type)?"switch":d.type==="ap"?"ap":d.type==="re"?"re":d.type==="srv"?"server":["pc","note","phone","prn","cam","cloud","isp"].includes(d.type)?d.type:"box";
+const SYMNAME={router:"Roteador",firewall:"Firewall",switch:"Switch",ap:"Access point",re:"Extensor Wi-Fi",server:"Servidor / NAS",pc:"Computador",note:"Notebook",phone:"Celular",prn:"Impressora",cam:"Câmera",cloud:"Internet",isp:"Modem do provedor",box:"Equipamento"};
+/* símbolo técnico; g = {line,rect,circle,poly} serve para o PDF e para o vídeo */
+function symbol(g,k,x,y,s=1,c="#14324a"){
+ const L=(a,b,d,e)=>g.line(x+a*s,y+b*s,x+d*s,y+e*s,c,1.4*s),R=(a,b,w,h_,f="#ffffff")=>g.rect(x+a*s,y+b*s,w*s,h_*s,f,c,1.4*s),C=(a,b,r,f="#ffffff")=>g.circle(x+a*s,y+b*s,r*s,f,c,1.4*s),head=(a,b,dx,dy)=>{L(a,b,a-dx*4-dy*3,b-dy*4-dx*3);L(a,b,a-dx*4+dy*3,b-dy*4+dx*3)};
+ if(k==="router"){C(0,0,22);for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){L(dx*5,dy*5,dx*17,dy*17);head(dx*17,dy*17,dx,dy)}}
+ else if(k==="switch"){R(-24,-15,48,30);L(-15,-6,13,-6);head(13,-6,1,0);L(15,6,-13,6);head(-13,6,-1,0)}
+ else if(k==="firewall"){R(-23,-17,46,34,"#fbe4dc");for(const b of[-6,5])L(-23,b,23,b);for(const[a,b,e]of[[-8,-17,-6],[8,-17,-6],[0,-6,5],[-15,-6,5],[15,-6,5],[-8,5,17],[8,5,17]])L(a,b,a,e)}
+ else if(k==="ap"||k==="re"){C(0,8,4,c);for(const r of[11,19])for(let i=0;i<8;i++){const a=Math.PI*(1.2+i*.075),b=Math.PI*(1.2+(i+1)*.075);L(Math.cos(a)*r,8+Math.sin(a)*r,Math.cos(b)*r,8+Math.sin(b)*r)}R(-12,12,24,7)}
+ else if(k==="server"){R(-14,-22,28,44);for(const b of[-12,-2,8])L(-9,b,9,b);C(0,16,2,c)}
+ else if(k==="pc"){R(-20,-18,40,26,"#dcecfa");L(0,8,0,14);L(-11,15,11,15)}
+ else if(k==="note"){R(-16,-15,32,22,"#dcecfa");g.poly([[x-23*s,y+14*s],[x-16*s,y+7*s],[x+16*s,y+7*s],[x+23*s,y+14*s]],"#ffffff",c,1.4*s)}
+ else if(k==="phone"){R(-9,-18,18,36);R(-6,-13,12,23,"#dcecfa");C(0,14,1.6,c)}
+ else if(k==="prn"){R(-20,-4,40,18);R(-11,-18,22,14);R(-12,8,24,12)}
+ else if(k==="cam"){R(-18,-8,28,18);g.poly([[x+10*s,y-3*s],[x+21*s,y-9*s],[x+21*s,y+11*s],[x+10*s,y+5*s]],"#ffffff",c,1.4*s);C(-9,1,5)}
+ else if(k==="cloud"){g.circle(x-13*s,y+3*s,11*s,"#e8f3fd",c,1.4*s);g.circle(x+14*s,y+3*s,10*s,"#e8f3fd",c,1.4*s);g.circle(x,y-5*s,15*s,"#e8f3fd",c,1.4*s);g.rect(x-13*s,y+2*s,27*s,11.5*s,"#e8f3fd",null,0);L(-13,14,14,14)}
+ else if(k==="isp"){R(-22,-9,44,18);for(const a of[-12,-4,4,12])C(a,0,1.8,c)}
+ else R(-20,-15,40,30)}
+const canvasG=ctx=>{const st=(f,c,w)=>{if(f){ctx.fillStyle=f;ctx.fill()}if(c){ctx.strokeStyle=c;ctx.lineWidth=w;ctx.stroke()}};return{
+ line(a,b,c,d,col,w,dash){ctx.beginPath();ctx.setLineDash(dash||[]);ctx.moveTo(a,b);ctx.lineTo(c,d);st(null,col,w);ctx.setLineDash([])},
+ rect(x,y,w,h_,f,c,lw){ctx.beginPath();ctx.rect(x,y,w,h_);st(f,c,lw)},circle(x,y,r,f,c,lw){ctx.beginPath();ctx.arc(x,y,r,0,7);st(f,c,lw)},
+ poly(p,f,c,lw){ctx.beginPath();p.forEach(([a,b],i)=>i?ctx.lineTo(a,b):ctx.moveTo(a,b));ctx.closePath();st(f,c,lw)},
+ text(t,x,y,size=12,col="#14222e",align="left",bold){ctx.font=`${bold?"bold ":""}${size}px Helvetica,Arial,sans-serif`;ctx.textAlign=align;ctx.textBaseline="alphabetic";ctx.fillStyle=col;ctx.fillText(t,x,y)}}};
+/* ---- PDF desenhado à mão (sem bibliotecas) ---- */
+const PW=842,PH=595;
+const pdfStr=t=>String(t).replace(/→/g,"->").replace(/←/g,"<-").replace(/[✔✓]/g,"v").replace(/[“”]/g,'"').replace(/[‘’]/g,"'").replace(/[–—]/g,"-").replace(/[^\x20-\x7e\xa0-\xff]/g,"?").replace(/([\\()])/g,"\\$1");
+const rgb=c=>[1,3,5].map(i=>(parseInt(c.slice(i,i+2),16)/255).toFixed(3)).join(" ");
+function pdfPage(){const o=[],n=v=>v.toFixed(2),Y=y=>n(PH-y),paint=(f,c,w)=>{if(f)o.push(rgb(f)+" rg");if(c)o.push(rgb(c)+" RG "+n(w)+" w");o.push(f&&c?"B":f?"f":"S")};
+ return{o,
+ line(a,b,c,d,col,w,dash){o.push(`${dash?"["+dash.join(" ")+"] 0 d ":""}${rgb(col)} RG ${n(w)} w ${n(a)} ${Y(b)} m ${n(c)} ${Y(d)} l S${dash?" [] 0 d":""}`)},
+ rect(x,y,w,h_,f,c,lw){o.push(`${n(x)} ${Y(y+h_)} ${n(w)} ${n(h_)} re`);paint(f,c,lw)},
+ circle(x,y,r,f,c,lw){const k=r*.5523,p=(a,b)=>n(a)+" "+Y(b);o.push(`${p(x+r,y)} m ${p(x+r,y+k)} ${p(x+k,y+r)} ${p(x,y+r)} c ${p(x-k,y+r)} ${p(x-r,y+k)} ${p(x-r,y)} c ${p(x-r,y-k)} ${p(x-k,y-r)} ${p(x,y-r)} c ${p(x+k,y-r)} ${p(x+r,y-k)} ${p(x+r,y)} c h`);paint(f,c,lw)},
+ poly(p,f,c,lw){o.push(p.map(([a,b],i)=>`${n(a)} ${Y(b)} ${i?"l":"m"}`).join(" ")+" h");paint(f,c,lw)},
+ text(t,x,y,size=10,col="#14222e",align="left",bold){const w=String(t).length*size*(bold?.56:.51),x0=align==="center"?x-w/2:align==="right"?x-w:x;o.push(`BT /F${bold?2:1} ${n(size)} Tf ${rgb(col)} rg ${n(x0)} ${Y(y)} Td (${pdfStr(t)}) Tj ET`)}}}
+function pdfBlob(pages){
+ const objs=["<</Type/Catalog/Pages 2 0 R>>","", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>","<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>"],kids=[];
+ for(const p of pages){const body=p.o.join("\n"),id=objs.length+1;kids.push(id+" 0 R");objs.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${PW} ${PH}]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents ${id+1} 0 R>>`,`<</Length ${body.length}>>\nstream\n${body}\nendstream`)}
+ objs[1]=`<</Type/Pages/Kids[${kids.join(" ")}]/Count ${kids.length}>>`;
+ let out="%PDF-1.4\n";const off=[];objs.forEach((o,i)=>{off.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`});
+ const x=out.length;out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n${off.map(v=>String(v).padStart(10,"0")+" 00000 n \n").join("")}trailer\n<</Size ${objs.length+1}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+ return new Blob([Uint8Array.from(out,c=>c.charCodeAt(0)&255)],{type:"application/pdf"})}
+function worldBox(){const xs=[],ys=[];for(const d of P.devs){xs.push(d.x,d.x+130);ys.push(d.y-5,d.y+115)}for(const w of P.walls){xs.push(w.x1,w.x2);ys.push(w.y1,w.y2)}for(const o of P.plan||[])if(o.t==="room"){xs.push(o.x,o.x+o.w);ys.push(o.y,o.y+o.h)}
+ const x=Math.min(...xs),y=Math.min(...ys);return{x,y,w:Math.max(200,Math.max(...xs)-x),h:Math.max(150,Math.max(...ys)-y)}}
+const fitBox=(rx,ry,rw,rh,max=1.3)=>{const b=worldBox(),k=Math.min(rw/b.w,rh/b.h,max),ox=rx+(rw-b.w*k)/2,oy=ry+(rh-b.h*k)/2;return{k,X:v=>ox+(v-b.x)*k,Y:v=>oy+(v-b.y)*k}};
+function drawPlanOn(g,m){for(const o of P.plan||[]){if(o.t==="room"){g.rect(m.X(o.x),m.Y(o.y),o.w*m.k,o.h*m.k,"#f6f4ee",o.m?null:"#aab4bc",1);g.text(o.label||"",m.X(o.x+o.w/2),m.Y(o.y)+13,9,"#6b747c","center",true);g.text(`${mt(o.w)} x ${mt(o.h)}`,m.X(o.x+o.w/2),m.Y(o.y)+23,7,"#8a949c","center")}}
+ for(const o of P.plan||[])if(o.t==="obj"){const{bw,bh}=boxOf(o);g.rect(m.X(o.x),m.Y(o.y),bw*m.k,bh*m.k,null,"#c2c9cf",.6)}else if(o.t==="text")g.text(o.label||"",m.X(o.x+o.w/2),m.Y(o.y+o.h/2),9,"#4a545c","center");
+ for(const w of P.walls)g.line(m.X(w.x1),m.Y(w.y1),m.X(w.x2),m.Y(w.y2),"#8d949a",Math.max(1.5,6*m.k))}
+const ipsOf=d=>{if(isClient(d)){const c=ipcfg(d);return c.down?[]:[c.ip]}return ifaces(d).map(i=>i.ip).filter(ip=>ip&&ip!=="0.0.0.0")};
+const spdTxt=v=>v>=1000?v/1000+" Gbps":v+" Mbps";
+/* posiciona nomes e rótulos de porta sem encavalar em ícones, cabos ou outros textos */
+const hits=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
+function placeLabels(nodes,lines,rx,ry,ns,is,area){
+ const boxes=nodes.map(n=>[n.x-rx,n.y-ry,n.x+rx,n.y+ry]),pts=[];
+ for(const[ax,ay,bx,by]of lines){const n=Math.ceil(Math.hypot(bx-ax,by-ay)/3);for(let i=0;i<=n;i++)pts.push([ax+(bx-ax)*i/(n||1),ay+(by-ay)*i/(n||1)])}
+ const out=nodes.map(n=>{const w=Math.max(n.name.length*ns*.56,(n.ip||"").length*is*.53)+4,h_=ns+3+(n.ip?is+2:0),{x,y}=n;
+  const c=[[x,y+ry+2],[x,y-ry-h_-2],[x+rx+w/2+2,y-h_/2],[x-rx-w/2-2,y-h_/2],[x+w/2+4,y+ry+2],[x-w/2-4,y+ry+2],[x,y+ry+h_+4],[x+w/2+4,y-ry-h_-2],[x-w/2-4,y-ry-h_-2]];
+  let best,score=1e9;c.forEach(([cx,cy],i)=>{const b=[cx-w/2,cy,cx+w/2,cy+h_];let v=boxes.filter(o=>hits(b,o)).length*1000+pts.filter(([px,py])=>px>b[0]&&px<b[2]&&py>b[1]&&py<b[3]).length*10+i;if(b[0]<area[0]||b[2]>area[2]||b[1]<area[1]||b[3]>area[3])v+=5000;if(v<score)score=v,best={x:cx,y:cy,w,h:h_,box:b,name:n.name,ip:n.ip}});
+  boxes.push(best.box);return best});
+ return{labels:out,boxes}}
+/* rótulo de porta: primeiro ponto livre do cabo a partir do equipamento */
+function placeTag(boxes,text,ax,ay,bx,by,cw,h_){const len=Math.hypot(bx-ax,by-ay)||1,w=text.length*cw+5,ux=(bx-ax)/len,uy=(by-ay)/len;
+ for(let d=8;d<len*.6;d+=2){const x=ax+ux*d,y=ay+uy*d,b=[x-w/2,y-h_/2,x+w/2,y+h_/2];if(!boxes.some(o=>hits(b,o))){boxes.push(b);return{text,x,y,w,h:h_}}}return null}
+function techPDF(){
+ if(!P.devs.length)return null;
+ const pages=[],nowPage=(title)=>{const g=pdfPage();pages.push(g);g.rect(18,18,PW-36,PH-36,null,"#14324a",1.2);g.rect(18,PH-62,PW-36,44,"#f2f5f8","#14324a",1);g.text("BANCADA - "+title,28,PH-44,12,"#14324a","left",true);g.text("Simulador educacional: valores simulados, não substitui projeto técnico.",28,PH-29,8,"#4a5a68");g.text("Data: "+today(),PW-28,PH-44,9,"#14222e","right");return g};
+ /* folha 1: topologia */
+ const g=nowPage("Desenho técnico da rede"),m=fitBox(34,34,PW-210,PH-120),s=Math.max(.42,Math.min(1,m.k*1.15));
+ drawPlanOn(g,m);
+ const pos=d=>[m.X(d.x+65),m.Y(d.y+40)];
+ const cabos=[];for(const l of P.links){const a=dev(l.a[0]),b=dev(l.b[0]);if(!a||!b)continue;const[ax,ay]=pos(a),[bx,by]=pos(b),fib=l.a[1]==="Fibra"||l.b[1]==="Fibra";g.line(ax,ay,bx,by,fib?"#d9a200":"#14324a",fib?1.6:1.1);cabos.push({l,p:[ax,ay,bx,by]})}
+ for(const d of P.devs){if(!isWifi(d))continue;const a=radio(d);if(a){const[ax,ay]=pos(d),[bx,by]=pos(a.via||a.r);g.line(ax,ay,bx,by,"#0a8f86",.9,[4,3])}}
+ for(const x of P.devs)if(x.type==="re"){const l=reLink(x);if(l){const[ax,ay]=pos(x),[bx,by]=pos(l.r);g.line(ax,ay,bx,by,"#0a8f86",.9,[2,3])}}
+ for(const d of P.devs){const[x,y]=pos(d);g.circle(x,y,25*s,"#ffffff",null,0);symbol(g,symKind(d),x,y,s)}
+ const ns=Math.max(6.5,8.5*s),is=Math.max(6,7.5*s),lay=placeLabels(P.devs.map(d=>{const[x,y]=pos(d);return{x,y,name:d.name,ip:ipsOf(d)[0]}}),cabos.map(c=>c.p),25*s,21*s,ns,is,[20,20,PW-176,PH-64]);
+ for(const t of lay.labels){g.rect(...[t.box[0],t.box[1],t.w,t.h],"#ffffff",null,0);g.text(t.name,t.x,t.y+ns,ns,"#14222e","center",true);if(t.ip)g.text(t.ip,t.x,t.y+ns+is+2,is,"#0b4f9c","center")}
+ for(const{l,p:[ax,ay,bx,by]}of cabos)for(const t of[placeTag(lay.boxes,l.a[1],ax,ay,bx,by,3.1,9),placeTag(lay.boxes,l.b[1],bx,by,ax,ay,3.1,9)])if(t){g.rect(t.x-t.w/2,t.y-4,t.w,8,"#ffffff","#9aa6b0",.4);g.text(t.text,t.x,t.y+2.2,6,"#14222e","center")}
+ const lx=PW-168;g.text("LEGENDA",lx,40,10,"#14324a","left",true);let ly=62;for(const k of[...new Set(P.devs.map(symKind))]){symbol(g,k,lx+14,ly,.45);g.text(SYMNAME[k],lx+34,ly+3,9);ly+=27}
+ g.line(lx,ly,lx+28,ly,"#14324a",1.1);g.text("Cabo de rede",lx+34,ly+3,9);ly+=16;g.line(lx,ly,lx+28,ly,"#d9a200",1.6);g.text("Fibra óptica",lx+34,ly+3,9);ly+=16;g.line(lx,ly,lx+28,ly,"#0a8f86",.9,[4,3]);g.text("Wi-Fi",lx+34,ly+3,9);ly+=26;
+ const bar=[1,2,5,10,20,50].find(v=>v*PXM*m.k>=40)||50,bw=bar*PXM*m.k;if(bw<150){g.text("Escala gráfica",lx,ly,9);g.rect(lx,ly+6,bw/2,5,"#14324a","#14324a",.6);g.rect(lx+bw/2,ly+6,bw/2,5,"#ffffff","#14324a",.6);g.text("0",lx,ly+21,8);g.text(bar+" m",lx+bw,ly+21,8,"#14222e","center")}
+ /* folhas seguintes: tabelas */
+ const table=(title,cols,rows)=>{for(let i=0;i<Math.max(1,rows.length);i+=28){const t=nowPage(title);let y=52,x=30;t.rect(26,y-13,PW-52,18,"#14324a",null,0);for(const[h_,w]of cols){t.text(h_,x,y,9,"#ffffff","left",true);x+=w}
+   rows.slice(i,i+28).forEach((r,j)=>{y+=16;x=30;if(j%2)t.rect(26,y-11,PW-52,16,"#eef2f5",null,0);r.forEach((v,c)=>{const w=cols[c][1],max=Math.floor(w/4.6);v=String(v==null||v===""?"-":v);t.text(v.length>max?v.slice(0,max-2)+"..":v,x,y,8.5);x+=w})})}};
+ table("Equipamentos e endereços",[["Nome",140],["Modelo",170],["Endereço IP",170],["Gateway",90],["MAC (fictício)",120],["Wi-Fi",96]],P.devs.filter(d=>d.type!=="cloud").map(d=>{const c=isClient(d)?ipcfg(d):null,a=isWifi(d)&&radio(d);return[d.name,(T(d).brand==="Genéricos"?"":T(d).brand+" ")+T(d).name,ipsOf(d).join(", "),c&&!c.down?c.gw:"",mac(d),a?a.ssid||d.wifi?.ssid:d.type==="c6"&&d.s.on2?d.s.s2:""]}));
+ table("Cabos e conexões",[["Nº",36],["Equipamento A",180],["Porta",90],["Equipamento B",180],["Porta",90],["Velocidade",90],["Metros (aprox.)",100]],P.links.map((l,i)=>{const a=dev(l.a[0]),b=dev(l.b[0]),[ax,ay]=center(a),[bx,by]=center(b);return[i+1,a.name,l.a[1],b.name,l.b[1],spdTxt(linkSpeed(l)),a.type==="cloud"||b.type==="cloud"?"-":Math.ceil((Math.abs(ax-bx)+Math.abs(ay-by))/PXM)+" m"]}));
+ pages.forEach((p,i)=>p.text(`Folha ${i+1} de ${pages.length}`,PW-28,PH-29,9,"#14222e","right"));
+ return pdfBlob(pages)}
+/* ---- tráfego calculado pela própria simulação ---- */
+function pathOf(c,r){const ids=[c.id];for(const s of r.segs||[]){if(s.fixed)ids.push(s.fixed[1]);else if(s.end)ids.push(...s.end.path.slice(1))}
+ const a=isWifi(c)&&radio(c);if(a&&a.via&&ids[1]===a.r.id)ids.splice(1,0,a.via.id);return ids.filter((v,i)=>v!==ids[i-1]&&dev(v))}
+function pathSpeed(ids){let v=Infinity;for(let i=1;i<ids.length;i++){const l=P.links.find(l=>(l.a[0]===ids[i-1]&&l.b[0]===ids[i])||(l.b[0]===ids[i-1]&&l.a[0]===ids[i]));v=Math.min(v,l?linkSpeed(l):150)}return v===Infinity?0:v}
+function traffic(){
+ const flows=[],clients=P.devs.filter(d=>["pc","note","phone"].includes(d.type)),online=clients.filter(c=>!ipcfg(c).down&&!/^169\.254/.test(ipcfg(c).ip));
+ const add=(ph,from,to,proto,port,text,friendly,r,extra={})=>{const path=pathOf(from,r),ok=!!r.ok;flows.push({ph,from,to,proto,port,text,friendly,path,ok,why:ok?"":(r.why||"sem resposta").replace(/^PING: /,""),src:isClient(from)?ipcfg(from).ip||"0.0.0.0":ipsOf(from)[0]||"",dst:extra.dst||"",...extra})};
+ const owner=ip=>P.devs.find(d=>ipsOf(d).includes(ip));
+ for(const c of clients)if(!online.includes(c))flows.push({ph:0,from:c,proto:"DHCP",port:67,text:"sem rede",friendly:`${c.name} está sem rede`,path:[c.id],ok:false,why:ipcfg(c).down?"cabo ou Wi-Fi desconectado":"não recebeu IP do DHCP",src:"0.0.0.0",dst:"255.255.255.255"});
+ for(const c of online){const cf=ipcfg(c);
+  if(!c.net||c.net.dhcp!==false){const sv=serverOf(c);if(sv)add(0,c,sv.d,"DHCP",67,"Discover, Offer, Request, ACK: "+cf.ip,`${c.name} pede um endereço e recebe ${cf.ip}`,{ok:true,segs:[{end:sv}]},{dst:"255.255.255.255"})}
+  const dns=dnsUsed(c);
+  if(dns){const r=route(c,dns,{proto:"udp",port:53}),sv=owner(dns),pub=!sv;const rr=pub?route(c,dns):r;add(1,c,sv,"DNS",53,"A? google.com → 142.250.79.46",`${c.name} pergunta onde fica o google.com`,rr,{dst:dns})}
+  else add(1,c,null,"DNS",53,"A? google.com sem resposta",`${c.name} não consegue resolver nomes`,{ok:false,segs:[],why:"sem servidor DNS que responda"},{dst:cf.dns||"-"});
+  const web=route(c,"142.250.79.46",{proto:"tcp",port:443});if(web.ok&&!dns)web.ok=false,web.why="sem DNS para achar o site";
+  add(2,c,null,"HTTPS",443,"GET https://google.com",`${c.name} abre o google.com`,web,{dst:"142.250.79.46",stream:true,down:true})}
+ const files=[["planilha.xlsx",4],["fotos.zip",250],["apresentacao.pptx",35],["video.mp4",700]];
+ const lan=clients.filter(c=>!ipcfg(c).down&&ipcfg(c).ip);
+ if(lan.length>1)lan.forEach((c,i)=>{const to=lan[(i+1)%lan.length];if(lan.length===2&&i)return;const ip=ipcfg(to).ip,r=route(c,ip,{proto:"tcp",port:445}),[f,mb]=files[i%files.length];add(3,c,to,"SMB",445,`cópia de ${f} (${mb} MB) para \\\\${ip}`,`${c.name} envia ${f} para ${to.name}`,r,{dst:ip,stream:true,mb})});
+ for(const v of P.devs.filter(d=>d.type==="srv")){const ip=ipsOf(v)[0];if(!ip)continue;const w=v.win||{},share=Object.keys(w.shares||{})[0];
+  for(const c of online){const r=route(c,ip,{proto:"tcp",port:445});if(w.ad&&c.joined===w.ad.domain)add(4,c,v,"Kerberos",88,`logon no domínio ${w.ad.domain}`,`${c.name} faz logon no domínio`,route(c,ip,{proto:"tcp",port:88}),{dst:ip});
+   add(4,c,v,"SMB",445,share?`abre \\\\${srvName(v)}\\${share}`:`acessa o servidor ${ip}`,`${c.name} acessa arquivos em ${v.name}`,r,{dst:ip,stream:true,down:true})}}
+ for(const p of P.devs.filter(d=>d.type==="prn")){const ip=ipsOf(p)[0];if(!ip)continue;for(const c of online.slice(0,4))add(5,c,p,"RAW",9100,"trabalho de impressão",`${c.name} imprime em ${p.name}`,route(c,ip,{proto:"tcp",port:9100}),{dst:ip,stream:true})}
+ return flows}
+const PHASES=[["Endereços IP (DHCP)",5],["Nomes de sites (DNS)",5],["Acesso à internet",6],["Arquivos entre computadores",8],["Acesso ao servidor",6],["Impressão",5]];
+const PCOL={DHCP:"#8e44ad",DNS:"#e67e00",HTTPS:"#1877c9",SMB:"#0a8f56",Kerberos:"#b03a8c",RAW:"#6b5b4a"};
+async function deviceImages(){const out=new Map();await Promise.all(P.devs.map(async d=>{try{let s=art(d,false);if(!/xmlns=/.test(s))s=s.replace("<svg","<svg xmlns='http://www.w3.org/2000/svg'");const vb=/viewBox=["']([^"']+)["']/.exec(s)?.[1].split(/\s+/).map(Number)||[0,0,160,100];if(!/<svg[^>]*\swidth=/.test(s))s=s.replace("<svg",`<svg width="${vb[2]*2}" height="${vb[3]*2}"`);const i=new Image;i.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(s);await i.decode();out.set(d.id,i)}catch(e){}}));return out}
+/* monta o desenhador de quadros: frame(t) desenha o instante t (segundos) */
+async function movie(cv,mode){
+ const ctx=cv.getContext("2d"),g=canvasG(ctx),W=cv.width,H=cv.height,tech=mode==="tech",side=390,flows=traffic(),imgs=tech?null:await deviceImages();
+ const used=PHASES.map((p,i)=>({i,name:p[0],dur:p[1],list:flows.filter(f=>f.ph===i)})).filter(p=>p.list.length);let t0=2;for(const p of used){p.t0=t0;const n=p.list.length;p.list.forEach((f,j)=>f.at=t0+j*Math.min(.35,p.dur*.35/n));t0+=p.dur}
+ const total=t0+3,m=fitBox(20,70,W-side-40,H-140,1.5),pos=id=>{const d=dev(id);return[m.X(d.x+65),m.Y(d.y+40)]},s=Math.max(.6,Math.min(1.25,m.k*1.2));
+ const along=(path,u)=>{const p=path.map(pos);if(p.length<2)return p[0];const L=p.slice(1).map((q,i)=>Math.hypot(q[0]-p[i][0],q[1]-p[i][1])),sum=L.reduce((a,b)=>a+b,0);let d=Math.max(0,Math.min(1,u))*sum;for(let i=0;i<L.length;i++){if(d<=L[i])return[p[i][0]+(p[i+1][0]-p[i][0])*d/(L[i]||1),p[i][1]+(p[i+1][1]-p[i][1])*d/(L[i]||1)];d-=L[i]}return p.at(-1)};
+ const packet=(x,y,col,back)=>{if(tech){g.rect(x-6,y-6,12,12,col,"#ffffff",1.5)}else{g.rect(x-10,y-7,20,14,col,"#ffffff",2);g.line(x-10,y-7,x,y+1,"#ffffff",1.5);g.line(x,y+1,x+10,y-7,"#ffffff",1.5)}};
+ /* posições dos textos calculadas uma vez só */
+ const cabos=P.links.filter(l=>dev(l.a[0])&&dev(l.b[0])).map(l=>({l,p:[...pos(l.a[0]),...pos(l.b[0])]})),lay=placeLabels(P.devs.map(d=>{const[x,y]=pos(d.id);return{x,y,name:d.name,ip:tech?ipsOf(d)[0]:""}}),cabos.map(c=>c.p),50*s,34*s,13,11,[4,60,W-side-4,H-10]);
+ const tags=tech?cabos.flatMap(({l,p:[ax,ay,bx,by]})=>[placeTag(lay.boxes,l.a[1],ax,ay,bx,by,5,12),placeTag(lay.boxes,l.b[1],bx,by,ax,ay,5,12)]).filter(Boolean):[];
+ const clip=(t,n)=>t.length>n?t.slice(0,n-2)+"..":t;
+ function frame(t){
+  g.rect(0,0,W,H,tech?"#ffffff":"#eef3f7",null,0);
+  if(tech)for(let x=0;x<W-side;x+=40)g.line(x,56,x,H,"#edf1f4",1);if(tech)for(let y=56;y<H;y+=40)g.line(0,y,W-side,y,"#edf1f4",1);
+  drawPlanOn(g,m);
+  for(const l of P.links){if(!dev(l.a[0])||!dev(l.b[0]))continue;const[ax,ay]=pos(l.a[0]),[bx,by]=pos(l.b[0]),fib=l.a[1]==="Fibra"||l.b[1]==="Fibra";g.line(ax,ay,bx,by,fib?"#d9a200":tech?"#14324a":"#56636e",tech?1.6:4)}
+  for(const d of P.devs){const a=isWifi(d)&&radio(d);if(a){const[ax,ay]=pos(d.id),[bx,by]=pos((a.via||a.r).id);g.line(ax,ay,bx,by,"#0a8f86",1.5,[6,6])}if(d.type==="re"){const l=reLink(d);if(l){const[ax,ay]=pos(d.id),[bx,by]=pos(l.r.id);g.line(ax,ay,bx,by,"#0a8f86",1.5,[2,5])}}}
+  for(const d of P.devs){const[x,y]=pos(d.id),img=imgs?.get(d.id);
+   if(img){const k=Math.min(110*s/img.width,74*s/img.height);ctx.drawImage(img,x-img.width*k/2,y-img.height*k/2,img.width*k,img.height*k)}else{g.circle(x,y,28*s,"#ffffff",null,0);symbol(g,symKind(d),x,y,s)}}
+  for(const q of lay.labels){g.rect(q.box[0],q.box[1],q.w,q.h,tech?"#ffffff":"#eef3f7",null,0);g.text(q.name,q.x,q.y+12,13,"#14222e","center",true);if(q.ip)g.text(q.ip,q.x,q.y+25,11,"#0b4f9c","center")}
+  for(const q of tags){g.rect(q.x-q.w/2,q.y-6,q.w,12,"#ffffff","#9aa6b0",.6);g.text(q.text,q.x,q.y+3,9,"#4a5a68","center")}
+  const ph=used.find(p=>t>=p.t0&&t<p.t0+p.dur),run=ph?ph.list:[];
+  for(const f of run){const age=t-f.at,dur=ph.dur-(f.at-ph.t0);if(age<0)continue;const col=f.ok?PCOL[f.proto]:"#c0392b",n=f.path.length;
+   if(!f.ok){const u=n>1?Math.min(1,age/(dur*.5)):1,[x,y]=along(f.path,u);if(u<1)packet(x,y,col);else{g.circle(x,y-26,11,"#c0392b","#ffffff",2);g.line(x-5,y-31,x+5,y-21,"#ffffff",2.5);g.line(x+5,y-31,x-5,y-21,"#ffffff",2.5)}continue}
+   if(f.stream){const u=age/(dur*.92),dir=f.down?[...f.path].reverse():f.path;if(age<dur*.18){const[x,y]=along(f.path,age/(dur*.18));packet(x,y,col)}else if(u<1)for(let k=0;k<5;k++){const v=((age*.75+k/5)%1),[x,y]=along(dir,v);packet(x,y,col)}
+    if(f.mb&&age>0){const[x,y]=pos(f.to.id),pc=Math.min(1,u);g.rect(x-40,y-48*s-8,80,8,"#ffffff",col,1);g.rect(x-40,y-48*s-8,80*pc,8,col,null,0);g.text(Math.round(f.mb*pc)+" de "+f.mb+" MB",x,y-48*s-12,11,col,"center",true)}}
+   else{const u=age/(dur*.75);if(u<1){const[x,y]=along(f.path,u<.5?u*2:2-u*2);packet(x,y,col,u>=.5);if(tech)g.text(f.proto+(u<.5?"":" resposta"),x+10,y-8,10,col,"left",true)}}}
+  /* cabeçalho e painel */
+  g.rect(0,0,W,56,"#14222e",null,0);g.text("Bancada: tráfego da rede",20,25,18,"#ffffff","left",true);g.text(ph?ph.name:t<2?"Iniciando...":"Fim da simulação",20,46,14,"#7fe0d8");g.text(tech?"Modo técnico":"Modo visual",W-side-16,34,13,"#c9d4dd","right");
+  g.rect(W-side,56,side,H-56,tech?"#f4f6f8":"#ffffff",null,0);g.line(W-side,56,W-side,H,"#c5ced6",1);let y=80;const x=W-side+14;
+  g.text(tech?"Captura de pacotes (simulada)":"O que está acontecendo",x,y,14,"#14222e","left",true);y+=10;
+  const shown=t>=total-3?flows:run.filter(f=>t>=f.at),max=Math.floor((H-y-60)/(tech?44:40));
+  if(t>=total-3){const ok=flows.filter(f=>f.ok).length;y+=24;g.text(`${ok} comunicações com sucesso`,x,y,15,"#0a8f56","left",true);y+=22;g.text(`${flows.length-ok} com falha`,x,y,15,flows.length-ok?"#c0392b":"#4a5a68","left",true);y+=12}
+  for(const f of(t>=total-3?flows.filter(f=>!f.ok):shown).slice(-max)){const col=f.ok?PCOL[f.proto]:"#c0392b";y+=20;g.rect(x,y-10,8,8,col,null,0);
+   if(tech){const v=pathSpeed(f.path);g.text(`${f.at.toFixed(1).padStart(4)}s  ${f.proto}/${f.port}  ${f.from.name}`,x+14,y,11,"#14222e","left",true);y+=13;g.text(clip(`${f.src} → ${f.dst||"-"}${f.ok&&f.mb?" · "+spdTxt(v):""}`,56),x+14,y,10,"#4a5a68");y+=11;g.text(clip(f.ok?f.text:"FALHA: "+f.why,60),x+14,y,10,f.ok?"#4a5a68":"#c0392b")}
+   else{g.text(clip(f.friendly,48),x+14,y,13,"#14222e");y+=16;g.text(clip(f.ok?(f.mb?"gargalo de "+spdTxt(pathSpeed(f.path)):"funcionou"):"não deu: "+f.why,52),x+14,y,11,f.ok?"#0a8f56":"#c0392b")}}
+  if(!flows.length)g.text("Coloque computadores no quadro para ver tráfego.",x,120,12,"#c0392b");
+  g.rect(0,H-6,W*Math.min(1,t/total),6,"#0a8f86",null,0)}
+ return{frame,total,flows}}
+const videoType=()=>window.MediaRecorder&&["video/mp4;codecs=avc1.42E01F","video/mp4","video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"].find(t=>MediaRecorder.isTypeSupported(t));
+function exportBox(){
+ const cv=h("canvas",{width:1280,height:720,hidden:true,style:"width:100%;max-width:100%;border:1px solid #c5ced6;border-radius:8px;margin-top:10px"}),status=h("p",{id:"expst"}),after=h("div",{class:"row"});let busy=false;
+ const video=async mode=>{if(busy)return;if(!P.devs.length)return toast("Monte uma rede antes de exportar.");
+  const type=videoType();if(!type||!cv.captureStream)return status.textContent="Este navegador não grava vídeo. Tente no Chrome, Edge ou Safari atualizado.";
+  busy=true;after.replaceChildren();cv.hidden=false;status.textContent="Preparando...";
+  let rec,timer;try{const mv=await movie(cv,mode),chunks=[],stream=cv.captureStream(30);mv.frame(0);
+   rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:3500000});rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+   const done=new Promise(r=>rec.onstop=r);rec.start(500);const start=performance.now();
+   await new Promise(ok=>{timer=setInterval(()=>{const t=(performance.now()-start)/1000;if(!cv.isConnected||$("modal").style.display!=="flex"||t>=mv.total){clearInterval(timer);ok();return}mv.frame(t);status.textContent=`Gravando... ${Math.ceil(mv.total-t)} s restantes. Deixe esta tela aberta.`},33)});
+   rec.stop();await done;stream.getTracks().forEach(x=>x.stop());if(!cv.isConnected||$("modal").style.display!=="flex")return;
+   const ext=type.startsWith("video/mp4")?"mp4":"webm",blob=new Blob(chunks,{type:type.split(";")[0]});status.textContent=`Vídeo pronto: ${(blob.size/1048576).toFixed(1).replace(".",",")} MB.`;
+   after.replaceChildren(h("button",{class:"p",id:"expdl",onclick:()=>saveFile(`bancada-trafego-${mode==="tech"?"tecnico":"visual"}.${ext}`,blob)},"⤓ Baixar vídeo"))}
+  catch(e){clearInterval(timer);status.textContent="Não foi possível gravar o vídeo neste aparelho."}finally{busy=false}};
+ modal("Exportar",[],h("div",{class:"card",style:"margin-bottom:8px"},h("b",{},"Desenho técnico (PDF)"),h("p",{},"Topologia com símbolos, portas, IPs e planta, mais as tabelas de equipamentos e cabos."),h("button",{class:"p",id:"exppdf",onclick:()=>{const b=techPDF();b?saveFile("bancada-desenho-tecnico.pdf",b):toast("Monte uma rede antes de exportar.")}},"⤓ Baixar PDF")),
+  h("div",{class:"card"},h("b",{},"Vídeo do tráfego"),h("p",{},"Mostra o que cada computador faz na rede montada: DHCP, DNS, internet, arquivos, servidor e impressão. A gravação é em tempo real (até uns 40 s)."),h("div",{class:"row"},h("button",{class:"p",id:"expvis",onclick:()=>video("visual")},"🎬 Gravar modo visual"),h("button",{class:"p",id:"exptec",onclick:()=>video("tech")},"🎬 Gravar modo técnico")),status,cv,after))}
+const _pe=pal;pal=()=>{_pe();if(!planMode){const b=$("planbtn");b&&b.after(h("button",{id:"expbtn",onclick:exportBox},"⤓ Exportar"))}};
 /* dado salvo estranho não pode travar a abertura: descarta só o que não dá para desenhar */
 {const good=d=>{try{if(!d||!TYPES[d.m||d.type]||TYPES[d.m||d.type].fam!==d.type)return false;art(d,false);return true}catch(e){return false}};
- P.devs=P.devs.filter(good);for(const d of P.devs){if(!Number.isFinite(d.x))d.x=40;if(!Number.isFinite(d.y))d.y=80}
- P.links=P.links.filter(l=>l&&l.a&&l.b&&dev(l.a[0])&&dev(l.b[0]));P.walls=(P.walls||[]).filter(w=>w&&MAT[w.m]&&[w.x1,w.y1,w.x2,w.y2].every(Number.isFinite))}
+ P.devs=P.devs.filter(good);for(const d of P.devs)if(d.type==="re"&&!d.re)d.re={parent:null,ssid:"",key:""};for(const d of P.devs){if(!Number.isFinite(d.x))d.x=40;if(!Number.isFinite(d.y))d.y=80}
+ P.links=P.links.filter(l=>l&&l.a&&l.b&&dev(l.a[0])&&dev(l.b[0]));P.walls=(P.walls||[]).filter(w=>w&&MAT[w.m]&&[w.x1,w.y1,w.x2,w.y2].every(Number.isFinite));P.plan=(P.plan||[]).filter(o=>o&&o.id&&[o.x,o.y,o.w,o.h].every(Number.isFinite)&&(o.t==="room"||o.t==="text"||o.t==="dim"||(o.t==="obj"&&PSHAPES[o.k])||(o.t==="open"&&POPEN[o.k])))}
 pal();board();setZoom(Z);roomy();{const b=$("board");if(P.devs.length){b.scrollLeft=(Math.min(...P.devs.map(d=>d.x))-30)*Z;b.scrollTop=(Math.min(...P.devs.map(d=>d.y))-40)*Z}}
 </script></body></html>
